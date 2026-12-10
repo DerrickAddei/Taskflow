@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Assignment } from '@/models/Assignment';
 import { TimeBlock } from '@/models/TimeBlock';
 import { getTimeBlocks } from '@/storage/database';
+import { sortByPriority } from '@/services/priorityScoring';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -395,7 +396,7 @@ function buildBlockEvent(assignment: Assignment, slot: { start: Date; end: Date 
     description: [
       assignment.subject ? `Subject: ${assignment.subject}` : null,
       `Difficulty: ${assignment.difficulty}/5`,
-      `Due: ${new Date(assignment.dueDate).toLocaleString()}`,
+      `Due: ${new Date(assignment.dueDate as string).toLocaleString()}`,
       assignment.notes ? `Notes: ${assignment.notes}` : null,
       '',
       '(Auto-scheduled by Assignment Tracker. Drag it to a new time and the app will leave it there.)',
@@ -416,8 +417,33 @@ function buildBlockEvent(assignment: Assignment, slot: { start: Date; end: Date 
   };
 }
 
+/**
+ * A rigid, directly-mapped event — no slot-finding, no algorithm. Unlike
+ * a floating block, this is force-synced to match the app's stored
+ * startTime/endTime on every sync, not respected if manually dragged in
+ * Google Calendar — for a Fixed task, the app's stored time IS the
+ * source of truth by definition.
+ */
+function buildFixedEvent(assignment: Assignment) {
+  return {
+    summary: `📌 ${assignment.title}`,
+    description: [
+      assignment.notes ? `Notes: ${assignment.notes}` : null,
+      '',
+      "(Fixed event — managed by Assignment Tracker. Edit the time in the app, not here; this event is overwritten to match on every sync.)",
+    ]
+      .filter((l) => l !== null)
+      .join('\n'),
+    start: { dateTime: assignment.startTime as string },
+    end: { dateTime: assignment.endTime as string },
+    extendedProperties: {
+      private: { assignmentTrackerId: assignment.id, managedBy: MANAGED_BY, kind: 'fixed' },
+    },
+  };
+}
+
 function buildWarningEvent(assignment: Assignment, now: Date, reason: string) {
-  const due = new Date(assignment.dueDate);
+  const due = new Date(assignment.dueDate as string);
   const markerDay = due > now ? due : now;
   const nextDay = new Date(markerDay);
   nextDay.setDate(nextDay.getDate() + 1);
@@ -490,19 +516,37 @@ export interface SyncSummary {
   removed: number;
 }
 
+/**
+ * Main entry point: takes a list of assignments — BOTH fixed and
+ * floating, unsorted — and syncs them to Google Calendar.
+ *  - Fixed tasks are mapped directly to a rigid event, force-synced to
+ *    the app's stored startTime/endTime on every sync, and their time
+ *    is marked busy before floating scheduling runs.
+ *  - Floating tasks are sorted internally by priority, then scheduled
+ *    into open time exactly as before (working hours, breaks, and your
+ *    Do Not Disturb time blocks all still apply).
+ *  - Blocks you moved by hand in Google Calendar are left exactly where
+ *    you put them (floating only — fixed events are never "pinned").
+ *  - Floating assignments that don't fit get a red all-day warning.
+ *  - Events for completed/deleted assignments are cleaned up.
+ * This only ever edits or deletes events that carry this app's own tag.
+ */
 export async function syncAssignmentsToCalendar(
-  prioritizedAssignments: Assignment[],
+  assignments: Assignment[],
   onEventLinked: (assignmentId: string, googleCalendarEventId: string) => void,
   now: Date = new Date()
 ): Promise<SyncSummary> {
   const results: SyncResult[] = [];
-  const idsBeingSynced = new Set(prioritizedAssignments.map((a) => a.id));
+  const fixedAssignments = assignments.filter((a) => a.taskType === 'fixed');
+  const prioritizedAssignments = sortByPriority(assignments.filter((a) => a.taskType === 'floating'));
+  const idsBeingSynced = new Set(assignments.map((a) => a.id));
 
-  const latestDue =
-    prioritizedAssignments.length > 0
-      ? Math.max(...prioritizedAssignments.map((a) => new Date(a.dueDate).getTime()))
-      : 0;
-  const windowEnd = new Date(Math.max(latestDue, now.getTime() + DAY_MS));
+  const relevantTimes = [
+    ...prioritizedAssignments.map((a) => new Date(a.dueDate as string).getTime()),
+    ...fixedAssignments.map((a) => new Date(a.endTime as string).getTime()),
+  ];
+  const latestRelevant = relevantTimes.length > 0 ? Math.max(...relevantTimes) : 0;
+  const windowEnd = new Date(Math.max(latestRelevant, now.getTime() + DAY_MS));
 
   const upcomingEvents = await listCalendarEvents(now, windowEnd);
   const busyWorkingCopy = eventsToBusyIntervals(upcomingEvents);
@@ -528,7 +572,11 @@ export async function syncAssignmentsToCalendar(
       warningIdByAssignment.set(assignmentId, event.id);
     } else {
       blockByAssignment.set(assignmentId, event);
-      if (isMovedByUser(event, now)) pinnedByAssignment.set(assignmentId, event);
+      // A fixed event is never "pinned" by a manual drag — it's always
+      // force-synced back to the app's stored time (see buildFixedEvent).
+      if (props.kind !== 'fixed' && isMovedByUser(event, now)) {
+        pinnedByAssignment.set(assignmentId, event);
+      }
     }
   }
 
@@ -539,6 +587,21 @@ export async function syncAssignmentsToCalendar(
         new Date(event.end!.dateTime as string).getTime() + BREAK_MINUTES * MINUTE_MS
       ).toISOString(),
     });
+  }
+
+  // Fixed first: a 7-9pm Ministry event must block a School assignment
+  // from being placed into the same window by the floating loop below,
+  // not just appear alongside it on the calendar.
+  for (const assignment of fixedAssignments) {
+    try {
+      const existingBlock = blockByAssignment.get(assignment.id);
+      const { id, created } = await saveCalendarEvent(buildFixedEvent(assignment), existingBlock?.id);
+      onEventLinked(assignment.id, id);
+      busyWorkingCopy.push({ start: assignment.startTime as string, end: assignment.endTime as string });
+      results.push({ title: assignment.title, status: created ? 'created' : 'updated' });
+    } catch (e: any) {
+      results.push({ title: assignment.title, status: 'failed', reason: e.message ?? String(e) });
+    }
   }
 
   for (const assignment of prioritizedAssignments) {
@@ -558,8 +621,8 @@ export async function syncAssignmentsToCalendar(
         continue;
       }
 
-      const dueDate = new Date(assignment.dueDate);
-      const slot = findNextAvailableSlot(busyWorkingCopy, assignment.estimatedMinutes, now, dueDate);
+      const dueDate = new Date(assignment.dueDate as string);
+      const slot = findNextAvailableSlot(busyWorkingCopy, assignment.estimatedMinutes as number, now, dueDate);
 
       if (slot) {
         const { id, created } = await saveCalendarEvent(buildBlockEvent(assignment, slot), existingBlock?.id);

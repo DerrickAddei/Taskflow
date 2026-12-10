@@ -1,16 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { View, Text, Button, FlatList, Alert, StyleSheet, TouchableOpacity, TextInput, ActivityIndicator } from 'react-native';
+import { View, Text, Button, FlatList, Alert, StyleSheet, TouchableOpacity } from 'react-native';
 import {
   initDatabase,
   getIncompleteAssignments,
   getCompletedAssignments,
   updateAssignment,
   deleteAssignment,
-  createAssignment,
 } from '@/storage/database';
-import { Assignment, Difficulty, NewAssignmentInput, validateNewAssignment } from '@/models/Assignment';
-import { parseAssignment } from '@/services/geminiParser';
-import { sortByPriority, computeDisplayPriorityScore } from '@/services/priorityScoring';
+import { Assignment } from '@/models/Assignment';
+import { sortAssignmentsForDisplay, computeDisplayPriorityScore } from '@/services/priorityScoring';
 import {
   useGoogleAuth,
   syncAssignmentsToCalendar,
@@ -22,16 +20,21 @@ import {
   refreshDailyDigest,
   registerBackgroundDigestRefresh,
 } from '@/services/notificationService';
-import AssignmentForm from './AssignmentForm';
+import AcademicFloatingForm from './AcademicFloatingForm';
+import SimpleFloatingForm from './SimpleFloatingForm';
+import FixedTaskForm from './FixedTaskForm';
 import { useAppTheme, ThemeColors } from '@/theme/colors';
 
 interface AssignmentListScreenProps {
   onOpenTimeBlocks?: () => void;
+  /** Add now navigates to CategorySelectorScreen rather than opening a local form. */
+  onAddPress: () => void;
+  onBackToHome?: () => void;
 }
 
 type ViewMode = 'active' | 'completed';
 
-export default function AssignmentListScreen({ onOpenTimeBlocks }: AssignmentListScreenProps) {
+export default function AssignmentListScreen({ onOpenTimeBlocks, onAddPress, onBackToHome }: AssignmentListScreenProps) {
   const { colors } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
@@ -39,17 +42,14 @@ export default function AssignmentListScreen({ onOpenTimeBlocks }: AssignmentLis
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [completedAssignments, setCompletedAssignments] = useState<Assignment[]>([]);
   const [syncing, setSyncing] = useState(false);
-  const [formVisible, setFormVisible] = useState(false);
+  // Edit-only now — add goes through onAddPress / CategorySelectorScreen instead.
+  const [editFormVisible, setEditFormVisible] = useState(false);
   const [editingAssignment, setEditingAssignment] = useState<Assignment | null>(null);
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean | null>(null);
-  const [voiceText, setVoiceText] = useState('');
-  const [parsing, setParsing] = useState(false);
   const { request, promptAsync, accessToken, signOut } = useGoogleAuth();
 
-  // Keeps both lists (active + completed) in sync with the database on every
-  // reload, so no call site has to remember which one it affected.
   const reload = useCallback(() => {
-    setAssignments(sortByPriority(getIncompleteAssignments()));
+    setAssignments(sortAssignmentsForDisplay(getIncompleteAssignments()));
     setCompletedAssignments(getCompletedAssignments());
   }, []);
 
@@ -70,14 +70,9 @@ export default function AssignmentListScreen({ onOpenTimeBlocks }: AssignmentLis
     });
   }, [reload]);
 
-  const handleAddPress = () => {
-    setEditingAssignment(null);
-    setFormVisible(true);
-  };
-
   const handleEditPress = (assignment: Assignment) => {
     setEditingAssignment(assignment);
-    setFormVisible(true);
+    setEditFormVisible(true);
   };
 
   const cleanUpCalendarFor = (assignmentId: string) => {
@@ -113,10 +108,6 @@ export default function AssignmentListScreen({ onOpenTimeBlocks }: AssignmentLis
     ]);
   };
 
-  // Shared by the manual "Re-sync" button and by restoring a completed task —
-  // always takes an explicit, freshly-read list rather than relying on
-  // component state, so a restore that just changed the database can't sync
-  // against a stale snapshot from before the change.
   const performSync = async (list: Assignment[]) => {
     if (!accessToken) {
       Alert.alert('Connect Google Calendar first.');
@@ -151,60 +142,33 @@ export default function AssignmentListScreen({ onOpenTimeBlocks }: AssignmentLis
     }
   };
 
-  const handleSyncToCalendar = () => performSync(sortByPriority(getIncompleteAssignments()));
-  const handleVoiceSubmit = async () => {
-    const text = voiceText.trim();
-    if (!text) return;
-    setParsing(true);
-    try {
-      const parsed = await parseAssignment(text);
-      const input: NewAssignmentInput = {
-        title: (parsed.title ?? '').trim(),
-        dueDate: parsed.dueDate,
-        estimatedMinutes: Math.round(Number(parsed.estimatedMinutes)),
-        difficulty: Math.round(Number(parsed.difficulty)) as Difficulty,
-        subject: parsed.subject?.trim() || undefined,
-      };
-      const errors = validateNewAssignment(input);
-      if (errors.length > 0) {
-        Alert.alert('Could not create assignment from that', errors.join('\n'));
-        return; // keep voiceText as-is so they can edit and retry rather than re-dictate
-      }
-      createAssignment(input);
-      setVoiceText('');
-      reload();
-    } catch (e: any) {
-      Alert.alert('Voice parsing failed', e.message ?? String(e));
-    } finally {
-      setParsing(false);
-    }
-  };
+  const handleSyncToCalendar = () => performSync(getIncompleteAssignments()); // sync now internally splits fixed/floating and sorts floating itself
 
   const handleRestore = (assignment: Assignment) => {
     updateAssignment(assignment.id, { completed: false });
     reload();
-    if (accessToken) {
-      performSync(sortByPriority(getIncompleteAssignments()));
-    }
+    if (accessToken) performSync(getIncompleteAssignments());
   };
 
   const listData = viewMode === 'active' ? assignments : completedAssignments;
 
   return (
     <View style={styles.container}>
-      <Text style={styles.header}>Assignments</Text>
+      <View style={styles.headerRow}>
+        {onBackToHome && (
+          <TouchableOpacity onPress={onBackToHome}>
+            <Text style={styles.backText}>‹ Home</Text>
+          </TouchableOpacity>
+        )}
+        <Text style={styles.header}>Assignments</Text>
+        <View style={styles.headerSpacer} />
+      </View>
 
       <View style={styles.tabRow}>
-        <TouchableOpacity
-          style={[styles.tab, viewMode === 'active' && styles.tabSelected]}
-          onPress={() => setViewMode('active')}
-        >
+        <TouchableOpacity style={[styles.tab, viewMode === 'active' && styles.tabSelected]} onPress={() => setViewMode('active')}>
           <Text style={[styles.tabText, viewMode === 'active' && styles.tabTextSelected]}>Active</Text>
         </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.tab, viewMode === 'completed' && styles.tabSelected]}
-          onPress={() => setViewMode('completed')}
-        >
+        <TouchableOpacity style={[styles.tab, viewMode === 'completed' && styles.tabSelected]} onPress={() => setViewMode('completed')}>
           <Text style={[styles.tabText, viewMode === 'completed' && styles.tabTextSelected]}>
             Completed ({completedAssignments.length})
           </Text>
@@ -213,57 +177,30 @@ export default function AssignmentListScreen({ onOpenTimeBlocks }: AssignmentLis
 
       {viewMode === 'active' && (
         <>
-          <Button title="+ Add Assignment" onPress={handleAddPress} color={colors.accent} />
-          {onOpenTimeBlocks && (
-            <Button title="Do Not Disturb settings" onPress={onOpenTimeBlocks} color={colors.accent} />
-          )}
+          <Button title="+ Add Assignment" onPress={onAddPress} color={colors.accent} />
+          {onOpenTimeBlocks && <Button title="Do Not Disturb settings" onPress={onOpenTimeBlocks} color={colors.accent} />}
           <Button
             title={accessToken ? 'Re-sync to Google Calendar' : 'Connect Google Calendar'}
             disabled={!request || syncing}
             onPress={() => (accessToken ? handleSyncToCalendar() : promptAsync())}
             color={colors.accent}
           />
-
-          <Text style={styles.sectionLabel}>Quick Voice Add</Text>
-          <TextInput
-            style={styles.voiceInput}
-            value={voiceText}
-            onChangeText={setVoiceText}
-            placeholder="Tap the mic on your keyboard and dictate, e.g. 'Physics lab report due Friday, pretty hard, maybe two hours'"
-            placeholderTextColor={colors.placeholder}
-            multiline
-            editable={!parsing}
-          />
-          <TouchableOpacity
-            style={[styles.parseButton, (parsing || !voiceText.trim()) && styles.parseButtonDisabled]}
-            onPress={handleVoiceSubmit}
-            disabled={parsing || !voiceText.trim()}
-          >
-            {parsing ? (
-              <ActivityIndicator color={colors.accentText} />
-            ) : (
-              <Text style={styles.parseButtonText}>Parse & Schedule</Text>
-            )}
-          </TouchableOpacity>
         </>
       )}
 
       <FlatList
         data={listData}
         keyExtractor={(a) => a.id}
-        ListEmptyComponent={
-          <Text style={styles.emptyText}>
-            {viewMode === 'active' ? 'No active assignments.' : 'Nothing completed yet.'}
-          </Text>
-        }
+        ListEmptyComponent={<Text style={styles.emptyText}>{viewMode === 'active' ? 'No active assignments.' : 'Nothing completed yet.'}</Text>}
         renderItem={({ item }) =>
           viewMode === 'active' ? (
             <View style={styles.row}>
               <View style={styles.rowMain}>
                 <Text style={styles.title}>{item.title}</Text>
                 <Text style={styles.meta}>
-                  Due {new Date(item.dueDate).toLocaleDateString()} · Difficulty {item.difficulty}/5 ·{' '}
-                  {item.estimatedMinutes}m · priority {computeDisplayPriorityScore(item).toFixed(2)}
+                  {item.taskType === 'fixed'
+                    ? `Fixed · ${item.startTime ? new Date(item.startTime).toLocaleString() : ''}`
+                    : `Due ${item.dueDate ? new Date(item.dueDate).toLocaleDateString() : '—'} · Difficulty ${item.difficulty}/5 · ${item.estimatedMinutes}m · priority ${computeDisplayPriorityScore(item).toFixed(2)}`}
                 </Text>
               </View>
               <View style={styles.actions}>
@@ -282,10 +219,7 @@ export default function AssignmentListScreen({ onOpenTimeBlocks }: AssignmentLis
             <View style={styles.row}>
               <View style={styles.rowMain}>
                 <Text style={styles.title}>{item.title}</Text>
-                <Text style={styles.meta}>
-                  Was due {new Date(item.dueDate).toLocaleDateString()} · completed{' '}
-                  {new Date(item.updatedAt).toLocaleDateString()}
-                </Text>
+                <Text style={styles.meta}>completed {new Date(item.updatedAt).toLocaleDateString()}</Text>
               </View>
               <View style={styles.actions}>
                 <TouchableOpacity onPress={() => handleRestore(item)} style={styles.actionButton}>
@@ -299,7 +233,34 @@ export default function AssignmentListScreen({ onOpenTimeBlocks }: AssignmentLis
           )
         }
       />
-      <AssignmentForm visible={formVisible} assignment={editingAssignment} onClose={() => setFormVisible(false)} onSaved={reload} />
+
+      {editingAssignment?.taskType === 'fixed' && (
+        <FixedTaskForm
+          visible={editFormVisible}
+          categoryId={editingAssignment.categoryId}
+          assignment={editingAssignment}
+          onClose={() => setEditFormVisible(false)}
+          onSaved={reload}
+        />
+      )}
+      {editingAssignment?.taskType === 'floating' && editingAssignment.categoryId === 'school' && (
+        <AcademicFloatingForm
+          visible={editFormVisible}
+          categoryId={editingAssignment.categoryId}
+          assignment={editingAssignment}
+          onClose={() => setEditFormVisible(false)}
+          onSaved={reload}
+        />
+      )}
+      {editingAssignment?.taskType === 'floating' && editingAssignment.categoryId !== 'school' && (
+        <SimpleFloatingForm
+          visible={editFormVisible}
+          categoryId={editingAssignment.categoryId}
+          assignment={editingAssignment}
+          onClose={() => setEditFormVisible(false)}
+          onSaved={reload}
+        />
+      )}
     </View>
   );
 }
@@ -307,28 +268,17 @@ export default function AssignmentListScreen({ onOpenTimeBlocks }: AssignmentLis
 function createStyles(colors: ThemeColors) {
   return StyleSheet.create({
     container: { flex: 1, paddingTop: 60, paddingHorizontal: 16, backgroundColor: colors.background },
-    header: { fontSize: 24, fontWeight: '600', marginBottom: 12, color: colors.text },
+    headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
+    backText: { color: colors.accent, fontSize: 16, fontWeight: '600' },
+    headerSpacer: { width: 50 },
+    header: { fontSize: 24, fontWeight: '600', color: colors.text },
     tabRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
-    tab: {
-      paddingVertical: 8,
-      paddingHorizontal: 14,
-      borderRadius: 16,
-      borderWidth: 1,
-      borderColor: colors.border,
-      backgroundColor: colors.surface,
-    },
+    tab: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: 16, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
     tabSelected: { backgroundColor: colors.accent, borderColor: colors.accent },
     tabText: { color: colors.text, fontWeight: '600', fontSize: 13 },
     tabTextSelected: { color: colors.accentText },
     emptyText: { color: colors.secondaryText, fontSize: 13, marginTop: 16 },
-    row: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      paddingVertical: 10,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.border,
-    },
+    row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
     rowMain: { flex: 1, paddingRight: 8 },
     title: { fontSize: 16, fontWeight: '500', color: colors.text },
     meta: { fontSize: 12, color: colors.secondaryText, marginTop: 2 },
@@ -336,27 +286,5 @@ function createStyles(colors: ThemeColors) {
     actionButton: { paddingVertical: 4, paddingHorizontal: 6 },
     actionText: { color: colors.accent, fontWeight: '600', fontSize: 13 },
     deleteText: { color: colors.danger },
-    sectionLabel: { fontSize: 13, fontWeight: '600', color: colors.secondaryText, marginTop: 14, marginBottom: 6 },
-    voiceInput: {
-      borderWidth: 1,
-      borderColor: colors.border,
-      borderRadius: 8,
-      paddingHorizontal: 12,
-      paddingVertical: 10,
-      fontSize: 15,
-      minHeight: 60,
-      textAlignVertical: 'top',
-      color: colors.text,
-      backgroundColor: colors.surface,
-    },
-    parseButton: {
-      backgroundColor: colors.accent,
-      borderRadius: 8,
-      paddingVertical: 12,
-      alignItems: 'center',
-      marginTop: 8,
-    },
-    parseButtonDisabled: { opacity: 0.5 },
-    parseButtonText: { color: colors.accentText, fontWeight: '600', fontSize: 15 },
   });
 }

@@ -21,7 +21,10 @@
           "icon": "./assets/notification-icon.png"
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-sqlite",
+      "@react-native-community/datetimepicker",
+      "expo-web-browser"
     ],
     "extra": {
       "googleClientIdIOS": "652967807914-ndmulsc8h2509cf340sqju4n658uqks0.apps.googleusercontent.com"

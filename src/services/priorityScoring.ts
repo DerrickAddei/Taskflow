@@ -83,6 +83,45 @@
 
 import { Assignment } from '@/models/Assignment';
 
+/**
+ * For UI display only — safely sorts a MIXED list of fixed and floating
+ * assignments. Floating items keep their real priority order (via the
+ * tested sortByPriority below); fixed items sort by their own startTime;
+ * the two are merged into one chronological-ish list by comparing each
+ * item's "effective date" (dueDate for floating, startTime for fixed).
+ * Note: this is an approximation for display — floating's true order
+ * includes difficulty-based tie-breaking, not pure chronology, so the
+ * merge can't be perfectly precise. That's fine here; the actual
+ * calendar sync does its own correct internal sort regardless of what
+ * this function produces.
+ */
+export function sortAssignmentsForDisplay(
+  assignments: Assignment[],
+  config: PriorityConfig = DEFAULT_PRIORITY_CONFIG,
+  now: Date = new Date()
+): Assignment[] {
+  const floating = sortByPriority(
+    assignments.filter((a) => a.taskType === 'floating'),
+    config,
+    now
+  );
+  const fixed = [...assignments.filter((a) => a.taskType === 'fixed')].sort(
+    (a, b) => new Date(a.startTime as string).getTime() - new Date(b.startTime as string).getTime()
+  );
+
+  const effectiveDate = (a: Assignment) =>
+    new Date((a.taskType === 'fixed' ? a.startTime : a.dueDate) as string).getTime();
+
+  const merged: Assignment[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < floating.length && j < fixed.length) {
+    if (effectiveDate(floating[i]) <= effectiveDate(fixed[j])) merged.push(floating[i++]);
+    else merged.push(fixed[j++]);
+  }
+  return [...merged, ...floating.slice(i), ...fixed.slice(j)];
+}
+
 export interface PriorityConfig {
   /** Width, in days, of a single Tier-1 urgency bucket. Default 1. */
   urgencyBucketDays: number;
