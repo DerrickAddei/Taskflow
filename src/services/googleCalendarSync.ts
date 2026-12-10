@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Assignment } from '@/models/Assignment';
 import { TimeBlock } from '@/models/TimeBlock';
 import { getTimeBlocks } from '@/storage/database';
+import { sortByPriority } from '@/services/priorityScoring';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -389,13 +390,64 @@ function toLocalDateString(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+function requireValidDateTime(value: string | null, field: string): string {
+  if (!value || !Number.isFinite(new Date(value).getTime())) {
+    throw new Error(`${field} must be a valid date and time.`);
+  }
+  return value;
+}
+
+function requireValidDuration(assignment: Assignment): number {
+  const duration = assignment.estimatedMinutes;
+  if (duration === null || !Number.isFinite(duration) || duration <= 0) {
+    throw new Error(`Floating task "${assignment.title}" must have a positive estimated duration.`);
+  }
+  return duration;
+}
+
+function requireValidDifficulty(assignment: Assignment): number {
+  const difficulty = assignment.difficulty;
+  if (difficulty === null || !Number.isInteger(difficulty) || difficulty < 1 || difficulty > 5) {
+    throw new Error(`Floating task "${assignment.title}" must have a difficulty from 1 to 5.`);
+  }
+  return difficulty;
+}
+
+function validateAssignmentsForSync(assignments: Assignment[]): void {
+  for (const assignment of assignments) {
+    if (assignment.taskType === 'fixed') {
+      const start = requireValidDateTime(assignment.startTime, `Fixed task "${assignment.title}" startTime`);
+      const end = requireValidDateTime(assignment.endTime, `Fixed task "${assignment.title}" endTime`);
+      if (new Date(end) <= new Date(start)) {
+        throw new Error(`Fixed task "${assignment.title}" must end after it starts.`);
+      }
+    } else {
+      requireValidDateTime(assignment.dueDate, `Floating task "${assignment.title}" dueDate`);
+      requireValidDuration(assignment);
+      requireValidDifficulty(assignment);
+    }
+  }
+}
+
 function buildBlockEvent(assignment: Assignment, slot: { start: Date; end: Date }) {
+  const dueDate = requireValidDateTime(
+    assignment.dueDate,
+    `Floating task "${assignment.title}" dueDate`
+  );
+  const difficulty = requireValidDifficulty(assignment);
+  if (
+    !Number.isFinite(slot.start.getTime()) ||
+    !Number.isFinite(slot.end.getTime()) ||
+    slot.end <= slot.start
+  ) {
+    throw new Error(`Floating task "${assignment.title}" has an invalid calendar slot.`);
+  }
   return {
     summary: `📚 ${assignment.title}`,
     description: [
       assignment.subject ? `Subject: ${assignment.subject}` : null,
-      `Difficulty: ${assignment.difficulty}/5`,
-      `Due: ${new Date(assignment.dueDate).toLocaleString()}`,
+      `${assignment.categoryId === 'school' ? 'Difficulty' : 'Priority'}: ${difficulty}/5`,
+      `Due: ${new Date(dueDate).toLocaleString()}`,
       assignment.notes ? `Notes: ${assignment.notes}` : null,
       '',
       '(Auto-scheduled by Assignment Tracker. Drag it to a new time and the app will leave it there.)',
@@ -416,8 +468,46 @@ function buildBlockEvent(assignment: Assignment, slot: { start: Date; end: Date 
   };
 }
 
+/**
+ * A rigid, directly-mapped event — no slot-finding, no algorithm. Unlike
+ * a floating block, this is force-synced to match the app's stored
+ * startTime/endTime on every sync, not respected if manually dragged in
+ * Google Calendar — for a Fixed task, the app's stored time IS the
+ * source of truth by definition.
+ */
+function buildFixedEvent(assignment: Assignment) {
+  const startTime = requireValidDateTime(
+    assignment.startTime,
+    `Fixed task "${assignment.title}" startTime`
+  );
+  const endTime = requireValidDateTime(
+    assignment.endTime,
+    `Fixed task "${assignment.title}" endTime`
+  );
+  if (new Date(endTime) <= new Date(startTime)) {
+    throw new Error(`Fixed task "${assignment.title}" must end after it starts.`);
+  }
+  return {
+    summary: `📌 ${assignment.title}`,
+    description: [
+      assignment.notes ? `Notes: ${assignment.notes}` : null,
+      '',
+      "(Fixed event — managed by Assignment Tracker. Edit the time in the app, not here; this event is overwritten to match on every sync.)",
+    ]
+      .filter((l) => l !== null)
+      .join('\n'),
+    start: { dateTime: startTime },
+    end: { dateTime: endTime },
+    extendedProperties: {
+      private: { assignmentTrackerId: assignment.id, managedBy: MANAGED_BY, kind: 'fixed' },
+    },
+  };
+}
+
 function buildWarningEvent(assignment: Assignment, now: Date, reason: string) {
-  const due = new Date(assignment.dueDate);
+  const due = new Date(
+    requireValidDateTime(assignment.dueDate, `Floating task "${assignment.title}" dueDate`)
+  );
   const markerDay = due > now ? due : now;
   const nextDay = new Date(markerDay);
   nextDay.setDate(nextDay.getDate() + 1);
@@ -490,19 +580,43 @@ export interface SyncSummary {
   removed: number;
 }
 
+/**
+ * Main entry point: takes a list of assignments — BOTH fixed and
+ * floating, unsorted — and syncs them to Google Calendar.
+ *  - Fixed tasks are mapped directly to a rigid event, force-synced to
+ *    the app's stored startTime/endTime on every sync, and their time
+ *    is marked busy before floating scheduling runs.
+ *  - Floating tasks are sorted internally by priority, then scheduled
+ *    into open time exactly as before (working hours, breaks, and your
+ *    Do Not Disturb time blocks all still apply).
+ *  - Blocks you moved by hand in Google Calendar are left exactly where
+ *    you put them (floating only — fixed events are never "pinned").
+ *  - Floating assignments that don't fit get a red all-day warning.
+ *  - Events for completed/deleted assignments are cleaned up.
+ * This only ever edits or deletes events that carry this app's own tag.
+ */
 export async function syncAssignmentsToCalendar(
-  prioritizedAssignments: Assignment[],
+  assignments: Assignment[],
   onEventLinked: (assignmentId: string, googleCalendarEventId: string) => void,
   now: Date = new Date()
 ): Promise<SyncSummary> {
-  const results: SyncResult[] = [];
-  const idsBeingSynced = new Set(prioritizedAssignments.map((a) => a.id));
+  validateAssignmentsForSync(assignments);
 
-  const latestDue =
-    prioritizedAssignments.length > 0
-      ? Math.max(...prioritizedAssignments.map((a) => new Date(a.dueDate).getTime()))
-      : 0;
-  const windowEnd = new Date(Math.max(latestDue, now.getTime() + DAY_MS));
+  const results: SyncResult[] = [];
+  const fixedAssignments = assignments.filter((a) => a.taskType === 'fixed');
+  const prioritizedAssignments = sortByPriority(assignments.filter((a) => a.taskType === 'floating'));
+  const idsBeingSynced = new Set(assignments.map((a) => a.id));
+
+  const relevantTimes = [
+    ...prioritizedAssignments.map((a) =>
+      new Date(requireValidDateTime(a.dueDate, `Floating task "${a.title}" dueDate`)).getTime()
+    ),
+    ...fixedAssignments.map((a) =>
+      new Date(requireValidDateTime(a.endTime, `Fixed task "${a.title}" endTime`)).getTime()
+    ),
+  ];
+  const latestRelevant = relevantTimes.length > 0 ? Math.max(...relevantTimes) : 0;
+  const windowEnd = new Date(Math.max(latestRelevant, now.getTime() + DAY_MS));
 
   const upcomingEvents = await listCalendarEvents(now, windowEnd);
   const busyWorkingCopy = eventsToBusyIntervals(upcomingEvents);
@@ -528,7 +642,11 @@ export async function syncAssignmentsToCalendar(
       warningIdByAssignment.set(assignmentId, event.id);
     } else {
       blockByAssignment.set(assignmentId, event);
-      if (isMovedByUser(event, now)) pinnedByAssignment.set(assignmentId, event);
+      // A fixed event is never "pinned" by a manual drag — it's always
+      // force-synced back to the app's stored time (see buildFixedEvent).
+      if (props.kind !== 'fixed' && isMovedByUser(event, now)) {
+        pinnedByAssignment.set(assignmentId, event);
+      }
     }
   }
 
@@ -539,6 +657,24 @@ export async function syncAssignmentsToCalendar(
         new Date(event.end!.dateTime as string).getTime() + BREAK_MINUTES * MINUTE_MS
       ).toISOString(),
     });
+  }
+
+  // Fixed first: a 7-9pm Ministry event must block a School assignment
+  // from being placed into the same window by the floating loop below,
+  // not just appear alongside it on the calendar.
+  for (const assignment of fixedAssignments) {
+    try {
+      const existingBlock = blockByAssignment.get(assignment.id);
+      const { id, created } = await saveCalendarEvent(buildFixedEvent(assignment), existingBlock?.id);
+      onEventLinked(assignment.id, id);
+      busyWorkingCopy.push({
+        start: requireValidDateTime(assignment.startTime, `Fixed task "${assignment.title}" startTime`),
+        end: requireValidDateTime(assignment.endTime, `Fixed task "${assignment.title}" endTime`),
+      });
+      results.push({ title: assignment.title, status: created ? 'created' : 'updated' });
+    } catch (e: any) {
+      results.push({ title: assignment.title, status: 'failed', reason: e.message ?? String(e) });
+    }
   }
 
   for (const assignment of prioritizedAssignments) {
@@ -558,8 +694,10 @@ export async function syncAssignmentsToCalendar(
         continue;
       }
 
-      const dueDate = new Date(assignment.dueDate);
-      const slot = findNextAvailableSlot(busyWorkingCopy, assignment.estimatedMinutes, now, dueDate);
+      const dueDate = new Date(
+        requireValidDateTime(assignment.dueDate, `Floating task "${assignment.title}" dueDate`)
+      );
+      const slot = findNextAvailableSlot(busyWorkingCopy, requireValidDuration(assignment), now, dueDate);
 
       if (slot) {
         const { id, created } = await saveCalendarEvent(buildBlockEvent(assignment, slot), existingBlock?.id);

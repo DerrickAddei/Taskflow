@@ -1,23 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Modal,
-  View,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  StyleSheet,
-  Platform,
-  KeyboardAvoidingView,
-  ScrollView,
-  Alert,
+  Modal, View, Text, TextInput, TouchableOpacity, StyleSheet, Platform,
+  KeyboardAvoidingView, ScrollView, Alert,
 } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { Assignment, Difficulty, NewAssignmentInput, validateNewAssignment } from '@/models/Assignment';
+import { Assignment, Category, Difficulty, NewAssignmentInput, validateNewAssignment } from '@/models/Assignment';
 import { createAssignment, updateAssignment } from '@/storage/database';
 import { useAppTheme, ThemeColors } from '@/theme/colors';
 
-interface AssignmentFormProps {
+interface AcademicFloatingFormProps {
   visible: boolean;
+  categoryId: Category;
   assignment?: Assignment | null;
   onClose: () => void;
   onSaved: () => void;
@@ -25,10 +18,9 @@ interface AssignmentFormProps {
 
 const DIFFICULTY_OPTIONS: Difficulty[] = [1, 2, 3, 4, 5];
 
-export default function AssignmentForm({ visible, assignment, onClose, onSaved }: AssignmentFormProps) {
+export default function AcademicFloatingForm({ visible, categoryId, assignment, onClose, onSaved }: AcademicFloatingFormProps) {
   const { colors, scheme } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
-
   const isEditing = !!assignment;
 
   const [title, setTitle] = useState('');
@@ -44,9 +36,9 @@ export default function AssignmentForm({ visible, assignment, onClose, onSaved }
     if (!visible) return;
     if (assignment) {
       setTitle(assignment.title);
-      setDueDate(new Date(assignment.dueDate));
-      setEstimatedMinutes(String(assignment.estimatedMinutes));
-      setDifficulty(assignment.difficulty);
+      setDueDate(assignment.dueDate ? new Date(assignment.dueDate) : new Date());
+      setEstimatedMinutes(String(assignment.estimatedMinutes ?? ''));
+      setDifficulty((assignment.difficulty as Difficulty) ?? 3);
       setSubject(assignment.subject ?? '');
       setNotes(assignment.notes ?? '');
     } else {
@@ -63,26 +55,25 @@ export default function AssignmentForm({ visible, assignment, onClose, onSaved }
     const parsedMinutes = parseInt(estimatedMinutes, 10);
     const input: NewAssignmentInput = {
       title: title.trim(),
+      categoryId: assignment?.categoryId ?? categoryId,
+      taskType: 'floating',
       dueDate: dueDate.toISOString(),
       estimatedMinutes: parsedMinutes,
       difficulty,
+      startTime: null,
+      endTime: null,
       subject: subject.trim() || undefined,
       notes: notes.trim() || undefined,
     };
-
     const errors = validateNewAssignment(input);
     if (errors.length > 0) {
       Alert.alert('Please fix the following', errors.join('\n'));
       return;
     }
-
     setSaving(true);
     try {
-      if (isEditing && assignment) {
-        updateAssignment(assignment.id, input);
-      } else {
-        createAssignment(input);
-      }
+      if (isEditing && assignment) updateAssignment(assignment.id, input);
+      else createAssignment(input);
       onSaved();
       onClose();
     } catch (e: any) {
@@ -99,14 +90,7 @@ export default function AssignmentForm({ visible, assignment, onClose, onSaved }
           <Text style={styles.header}>{isEditing ? 'Edit Assignment' : 'New Assignment'}</Text>
 
           <Text style={styles.label}>Title *</Text>
-          <TextInput
-            style={styles.input}
-            value={title}
-            onChangeText={setTitle}
-            placeholder="e.g. Chapter 4 problem set"
-            placeholderTextColor={colors.placeholder}
-            returnKeyType="done"
-          />
+          <TextInput style={styles.input} value={title} onChangeText={setTitle} placeholder="e.g. Chapter 4 problem set" placeholderTextColor={colors.placeholder} returnKeyType="done" />
 
           <Text style={styles.label}>Due date & time *</Text>
           <TouchableOpacity style={styles.input} onPress={() => setShowDatePicker(true)}>
@@ -118,8 +102,8 @@ export default function AssignmentForm({ visible, assignment, onClose, onSaved }
               mode="datetime"
               display={Platform.OS === 'ios' ? 'spinner' : 'default'}
               themeVariant={scheme}
-              onChange={(_event: any, selected?: Date) => {
-                setShowDatePicker(Platform.OS === 'ios'); // iOS spinner stays open until "Done" below
+              onChange={(_e: any, selected?: Date) => {
+                setShowDatePicker(Platform.OS === 'ios');
                 if (selected) setDueDate(selected);
               }}
             />
@@ -131,48 +115,22 @@ export default function AssignmentForm({ visible, assignment, onClose, onSaved }
           )}
 
           <Text style={styles.label}>Estimated time (minutes) *</Text>
-          <TextInput
-            style={styles.input}
-            value={estimatedMinutes}
-            onChangeText={setEstimatedMinutes}
-            placeholder="e.g. 60"
-            placeholderTextColor={colors.placeholder}
-            keyboardType="number-pad"
-          />
+          <TextInput style={styles.input} value={estimatedMinutes} onChangeText={setEstimatedMinutes} placeholder="e.g. 60" placeholderTextColor={colors.placeholder} keyboardType="number-pad" />
 
           <Text style={styles.label}>Difficulty *</Text>
           <View style={styles.difficultyRow}>
             {DIFFICULTY_OPTIONS.map((level) => (
-              <TouchableOpacity
-                key={level}
-                style={[styles.difficultyOption, difficulty === level && styles.difficultyOptionSelected]}
-                onPress={() => setDifficulty(level)}
-              >
-                <Text style={[styles.difficultyText, difficulty === level && styles.difficultyTextSelected]}>
-                  {level}
-                </Text>
+              <TouchableOpacity key={level} style={[styles.difficultyOption, difficulty === level && styles.difficultyOptionSelected]} onPress={() => setDifficulty(level)}>
+                <Text style={[styles.difficultyText, difficulty === level && styles.difficultyTextSelected]}>{level}</Text>
               </TouchableOpacity>
             ))}
           </View>
 
           <Text style={styles.label}>Subject</Text>
-          <TextInput
-            style={styles.input}
-            value={subject}
-            onChangeText={setSubject}
-            placeholder="Optional"
-            placeholderTextColor={colors.placeholder}
-          />
+          <TextInput style={styles.input} value={subject} onChangeText={setSubject} placeholder="Optional" placeholderTextColor={colors.placeholder} />
 
           <Text style={styles.label}>Notes</Text>
-          <TextInput
-            style={[styles.input, styles.notesInput]}
-            value={notes}
-            onChangeText={setNotes}
-            placeholder="Optional"
-            placeholderTextColor={colors.placeholder}
-            multiline
-          />
+          <TextInput style={[styles.input, styles.notesInput]} value={notes} onChangeText={setNotes} placeholder="Optional" placeholderTextColor={colors.placeholder} multiline />
 
           <View style={styles.buttonRow}>
             <TouchableOpacity style={[styles.button, styles.cancelButton]} onPress={onClose} disabled={saving}>
@@ -192,32 +150,13 @@ function createStyles(colors: ThemeColors) {
   return StyleSheet.create({
     flex: { flex: 1, backgroundColor: colors.background },
     container: { padding: 20, paddingBottom: 40 },
-    header: { fontSize: 22, fontWeight: '700', marginBottom: 20, color: colors.text },
+    header: { fontSize: 22, fontWeight: '700', color: colors.text, marginBottom: 20 },
     label: { fontSize: 13, fontWeight: '600', color: colors.secondaryText, marginTop: 16, marginBottom: 6 },
-    input: {
-      borderWidth: 1,
-      borderColor: colors.border,
-      borderRadius: 8,
-      paddingHorizontal: 12,
-      paddingVertical: 10,
-      fontSize: 16,
-      justifyContent: 'center',
-      color: colors.text,
-      backgroundColor: colors.surface,
-    },
+    input: { borderWidth: 1, borderColor: colors.border, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16, justifyContent: 'center', color: colors.text, backgroundColor: colors.surface },
     inputText: { color: colors.text, fontSize: 16 },
     notesInput: { minHeight: 80, textAlignVertical: 'top' },
     difficultyRow: { flexDirection: 'row', justifyContent: 'space-between' },
-    difficultyOption: {
-      width: 48,
-      height: 48,
-      borderRadius: 24,
-      borderWidth: 1,
-      borderColor: colors.border,
-      backgroundColor: colors.surface,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
+    difficultyOption: { width: 48, height: 48, borderRadius: 24, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
     difficultyOptionSelected: { backgroundColor: colors.accent, borderColor: colors.accent },
     difficultyText: { fontSize: 16, fontWeight: '600', color: colors.text },
     difficultyTextSelected: { color: colors.accentText },

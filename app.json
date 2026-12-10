@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Assignment Tracker",
+    "name": "TaskFlow",
     "slug": "assignment-tracker",
     "version": "0.1.0",
     "orientation": "portrait",
@@ -15,13 +15,12 @@
       }
     },
     "plugins": [
-      [
-        "expo-notifications",
-        {
-          "icon": "./assets/notification-icon.png"
-        }
-      ],
-      "expo-secure-store"
+      "expo-notifications",
+      "expo-secure-store",
+      "expo-sqlite",
+      "@react-native-community/datetimepicker",
+      "expo-web-browser",
+      "expo-asset"
     ],
     "extra": {
       "googleClientIdIOS": "652967807914-ndmulsc8h2509cf340sqju4n658uqks0.apps.googleusercontent.com"
