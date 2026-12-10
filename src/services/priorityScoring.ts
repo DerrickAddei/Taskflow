@@ -95,6 +95,12 @@ import { Assignment } from '@/models/Assignment';
  * calendar sync does its own correct internal sort regardless of what
  * this function produces.
  */
+function timestampOrInfinity(value: string | null): number {
+  if (!value) return Number.POSITIVE_INFINITY;
+  const timestamp = new Date(value).getTime();
+  return Number.isFinite(timestamp) ? timestamp : Number.POSITIVE_INFINITY;
+}
+
 export function sortAssignmentsForDisplay(
   assignments: Assignment[],
   config: PriorityConfig = DEFAULT_PRIORITY_CONFIG,
@@ -105,12 +111,16 @@ export function sortAssignmentsForDisplay(
     config,
     now
   );
-  const fixed = [...assignments.filter((a) => a.taskType === 'fixed')].sort(
-    (a, b) => new Date(a.startTime as string).getTime() - new Date(b.startTime as string).getTime()
-  );
+  const fixed = [...assignments.filter((a) => a.taskType === 'fixed')].sort((a, b) => {
+    const startA = timestampOrInfinity(a.startTime);
+    const startB = timestampOrInfinity(b.startTime);
+    if (!Number.isFinite(startA)) return Number.isFinite(startB) ? 1 : 0;
+    if (!Number.isFinite(startB)) return -1;
+    return startA - startB;
+  });
 
   const effectiveDate = (a: Assignment) =>
-    new Date((a.taskType === 'fixed' ? a.startTime : a.dueDate) as string).getTime();
+    timestampOrInfinity(a.taskType === 'fixed' ? a.startTime : a.dueDate);
 
   const merged: Assignment[] = [];
   let i = 0;
@@ -140,9 +150,11 @@ export const DEFAULT_PRIORITY_CONFIG: PriorityConfig = {
   maxEstimatedMinutesForNormalization: 240,
 };
 
-/** Whole days between `now` and the assignment's due date. Negative = overdue. */
-export function daysUntilDue(dueDate: string, now: Date = new Date()): number {
+/** Whole days until the due date. Null means no valid due date is available. */
+export function daysUntilDue(dueDate: string | null, now: Date = new Date()): number | null {
+  if (!dueDate) return null;
   const due = new Date(dueDate);
+  if (!Number.isFinite(due.getTime())) return null;
   const msPerDay = 1000 * 60 * 60 * 24;
   // Ceiling so "due in 30 minutes" and "due in 23 hours" both count as
   // "due today" (0) rather than one rounding down to overdue.
@@ -156,6 +168,7 @@ export function urgencyBucket(
   now: Date = new Date()
 ): number {
   const days = daysUntilDue(assignment.dueDate, now);
+  if (days === null) return Number.POSITIVE_INFINITY;
   if (days < 0) {
     // Overdue: more overdue -> more negative -> sorts even earlier.
     return days;
@@ -168,12 +181,22 @@ export function secondaryScore(
   assignment: Assignment,
   config: PriorityConfig = DEFAULT_PRIORITY_CONFIG
 ): number {
-  const normalizedDifficulty = (assignment.difficulty - 1) / 4; // 1..5 -> 0..1
-  const cappedMinutes = Math.min(
-    assignment.estimatedMinutes,
-    config.maxEstimatedMinutesForNormalization
-  );
-  const normalizedTime = cappedMinutes / config.maxEstimatedMinutesForNormalization; // 0..1
+  const difficulty =
+    assignment.difficulty !== null && Number.isFinite(assignment.difficulty)
+      ? Math.min(5, Math.max(1, assignment.difficulty))
+      : null;
+  const maxEstimatedMinutes =
+    Number.isFinite(config.maxEstimatedMinutesForNormalization) &&
+    config.maxEstimatedMinutesForNormalization > 0
+      ? config.maxEstimatedMinutesForNormalization
+      : 1;
+  const normalizedDifficulty = difficulty === null ? 0 : (difficulty - 1) / 4;
+  const estimatedMinutes =
+    assignment.estimatedMinutes !== null && Number.isFinite(assignment.estimatedMinutes)
+      ? Math.max(0, assignment.estimatedMinutes)
+      : 0;
+  const normalizedTime =
+    Math.min(estimatedMinutes, maxEstimatedMinutes) / maxEstimatedMinutes;
   return (
     normalizedDifficulty * config.difficultyWeight +
     normalizedTime * config.estimatedTimeWeight

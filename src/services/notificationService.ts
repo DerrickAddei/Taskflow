@@ -3,7 +3,7 @@
  * ==========================
  *
  * A single local push notification around 1:00 PM summarizing that
- * day's remaining (incomplete, due-today) assignments. Deliberately
+ * day's remaining (incomplete, due-today or scheduled-today) tasks. Deliberately
  * scoped to "today" only for now (see DigestScope) but structured so
  * a future "week" scope is a small addition, not a rewrite.
  *
@@ -56,7 +56,8 @@ const DIGEST_MINUTE = 0;
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
-    shouldShowAlert: true,
+    shouldShowBanner: true,
+    shouldShowList: true,
     shouldPlaySound: false,
     shouldSetBadge: false,
   }),
@@ -91,9 +92,14 @@ export function filterAssignmentsForScope(
 ): Assignment[] {
   switch (scope) {
     case 'today':
-      return assignments.filter(
-        (a) => !a.completed && isSameLocalDay(new Date(a.dueDate), now)
-      );
+      return assignments.filter((assignment) => {
+        if (assignment.completed) return false;
+        const relevantDate =
+          assignment.taskType === 'fixed' ? assignment.startTime : assignment.dueDate;
+        if (!relevantDate) return false;
+        const date = new Date(relevantDate);
+        return Number.isFinite(date.getTime()) && isSameLocalDay(date, now);
+      });
     default: {
       const _exhaustive: never = scope;
       throw new Error(`Unsupported digest scope: ${_exhaustive}`);
@@ -111,7 +117,7 @@ export function buildDigestContent(
 
   const title =
     scope === 'today'
-      ? `${relevant.length} assignment${relevant.length === 1 ? '' : 's'} due today`
+      ? `${relevant.length} task${relevant.length === 1 ? '' : 's'} today`
       : 'Assignment digest';
   const body = relevant.map((a) => `• ${a.title}`).join('\n');
   return { title, body };

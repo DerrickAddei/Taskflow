@@ -47,34 +47,36 @@ export function initDatabase(): void {
   // on an existing column via ALTER TABLE, so this does the standard
   // rename -> recreate -> copy -> drop sequence instead.
   if (!tableHasColumn('assignments', 'categoryId')) {
-    db.execSync('ALTER TABLE assignments RENAME TO assignments_pre_v2');
-    db.execSync(`
-      CREATE TABLE assignments (
-        id TEXT PRIMARY KEY NOT NULL,
-        title TEXT NOT NULL,
-        categoryId TEXT NOT NULL DEFAULT 'school',
-        taskType TEXT NOT NULL DEFAULT 'floating',
-        dueDate TEXT,
-        estimatedMinutes INTEGER,
-        difficulty INTEGER,
-        startTime TEXT,
-        endTime TEXT,
-        subject TEXT,
-        notes TEXT,
-        completed INTEGER NOT NULL DEFAULT 0,
-        createdAt TEXT NOT NULL,
-        updatedAt TEXT NOT NULL,
-        googleCalendarEventId TEXT
-      );
-    `);
-    db.execSync(`
-      INSERT INTO assignments
-        (id, title, categoryId, taskType, dueDate, estimatedMinutes, difficulty, startTime, endTime, subject, notes, completed, createdAt, updatedAt, googleCalendarEventId)
-      SELECT
-        id, title, 'school', 'floating', dueDate, estimatedMinutes, difficulty, NULL, NULL, subject, notes, completed, createdAt, updatedAt, googleCalendarEventId
-      FROM assignments_pre_v2;
-    `);
-    db.execSync('DROP TABLE assignments_pre_v2');
+    db.withTransactionSync(() => {
+      db.execSync('ALTER TABLE assignments RENAME TO assignments_pre_v2');
+      db.execSync(`
+        CREATE TABLE assignments (
+          id TEXT PRIMARY KEY NOT NULL,
+          title TEXT NOT NULL,
+          categoryId TEXT NOT NULL DEFAULT 'school',
+          taskType TEXT NOT NULL DEFAULT 'floating',
+          dueDate TEXT,
+          estimatedMinutes INTEGER,
+          difficulty INTEGER,
+          startTime TEXT,
+          endTime TEXT,
+          subject TEXT,
+          notes TEXT,
+          completed INTEGER NOT NULL DEFAULT 0,
+          createdAt TEXT NOT NULL,
+          updatedAt TEXT NOT NULL,
+          googleCalendarEventId TEXT
+        );
+      `);
+      db.execSync(`
+        INSERT INTO assignments
+          (id, title, categoryId, taskType, dueDate, estimatedMinutes, difficulty, startTime, endTime, subject, notes, completed, createdAt, updatedAt, googleCalendarEventId)
+        SELECT
+          id, title, 'school', 'floating', dueDate, estimatedMinutes, difficulty, NULL, NULL, subject, notes, completed, createdAt, updatedAt, googleCalendarEventId
+        FROM assignments_pre_v2;
+      `);
+      db.execSync('DROP TABLE assignments_pre_v2');
+    });
   }
 }
 

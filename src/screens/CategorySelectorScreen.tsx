@@ -23,13 +23,17 @@ export default function CategorySelectorScreen({ onSaved, onViewAgenda }: Catego
 
   const [category, setCategory] = useState<Category | null>(null);
   const [taskType, setTaskType] = useState<TaskType>('floating');
+  const [hasManualTaskTypeOverride, setHasManualTaskTypeOverride] = useState(false);
   const [formVisible, setFormVisible] = useState(false);
 
-  // Category selection only sets the default — it no longer opens the
-  // form itself, so the toggle below actually has a window to be used.
   const handleCategoryPress = (option: (typeof CATEGORY_OPTIONS)[number]) => {
     setCategory(option.value);
-    setTaskType(option.defaultTaskType);
+    if (!hasManualTaskTypeOverride) setTaskType(option.defaultTaskType);
+  };
+
+  const handleTaskTypeChange = (nextTaskType: TaskType) => {
+    setTaskType(nextTaskType);
+    setHasManualTaskTypeOverride(true);
   };
 
   const handleContinue = () => {
@@ -37,10 +41,17 @@ export default function CategorySelectorScreen({ onSaved, onViewAgenda }: Catego
     setFormVisible(true);
   };
 
+  const handleCloseForm = () => {
+    setFormVisible(false);
+    setHasManualTaskTypeOverride(false);
+  };
+
   const handleSaved = () => {
     setFormVisible(false);
     setCategory(null);
-    onSaved(); // see App.tsx — this intentionally does nothing now; closing the form already leaves you on Home
+    setTaskType('floating');
+    setHasManualTaskTypeOverride(false);
+    onSaved();
   };
 
   return (
@@ -60,17 +71,17 @@ export default function CategorySelectorScreen({ onSaved, onViewAgenda }: Catego
         ))}
       </View>
 
+      <View style={styles.toggleRow}>
+        <Text style={styles.toggleLabel}>Type:</Text>
+        <TouchableOpacity style={[styles.toggleOption, taskType === 'fixed' && styles.toggleOptionSelected]} onPress={() => handleTaskTypeChange('fixed')}>
+          <Text style={[styles.toggleText, taskType === 'fixed' && styles.toggleTextSelected]}>Fixed</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={[styles.toggleOption, taskType === 'floating' && styles.toggleOptionSelected]} onPress={() => handleTaskTypeChange('floating')}>
+          <Text style={[styles.toggleText, taskType === 'floating' && styles.toggleTextSelected]}>Floating</Text>
+        </TouchableOpacity>
+      </View>
       {category && (
         <>
-          <View style={styles.toggleRow}>
-            <Text style={styles.toggleLabel}>Type:</Text>
-            <TouchableOpacity style={[styles.toggleOption, taskType === 'fixed' && styles.toggleOptionSelected]} onPress={() => setTaskType('fixed')}>
-              <Text style={[styles.toggleText, taskType === 'fixed' && styles.toggleTextSelected]}>Fixed</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={[styles.toggleOption, taskType === 'floating' && styles.toggleOptionSelected]} onPress={() => setTaskType('floating')}>
-              <Text style={[styles.toggleText, taskType === 'floating' && styles.toggleTextSelected]}>Floating</Text>
-            </TouchableOpacity>
-          </View>
           <TouchableOpacity style={styles.continueButton} onPress={handleContinue}>
             <Text style={styles.continueButtonText}>Continue</Text>
           </TouchableOpacity>
@@ -84,13 +95,13 @@ export default function CategorySelectorScreen({ onSaved, onViewAgenda }: Catego
       )}
 
       {category && taskType === 'fixed' && (
-        <FixedTaskForm visible={formVisible} categoryId={category} assignment={null} onClose={() => setFormVisible(false)} onSaved={handleSaved} />
+        <FixedTaskForm visible={formVisible} categoryId={category} assignment={null} onClose={handleCloseForm} onSaved={handleSaved} />
       )}
       {category && taskType === 'floating' && category === 'school' && (
-        <AcademicFloatingForm visible={formVisible} categoryId={category} assignment={null} onClose={() => setFormVisible(false)} onSaved={handleSaved} />
+        <AcademicFloatingForm visible={formVisible} categoryId={category} assignment={null} onClose={handleCloseForm} onSaved={handleSaved} />
       )}
       {category && taskType === 'floating' && category !== 'school' && (
-        <SimpleFloatingForm visible={formVisible} categoryId={category} assignment={null} onClose={() => setFormVisible(false)} onSaved={handleSaved} />
+        <SimpleFloatingForm visible={formVisible} categoryId={category} assignment={null} onClose={handleCloseForm} onSaved={handleSaved} />
       )}
     </View>
   );

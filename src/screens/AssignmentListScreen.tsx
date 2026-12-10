@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, Text, Button, FlatList, Alert, StyleSheet, TouchableOpacity } from 'react-native';
 import {
-  initDatabase,
   getIncompleteAssignments,
   getCompletedAssignments,
   updateAssignment,
@@ -54,7 +53,6 @@ export default function AssignmentListScreen({ onOpenTimeBlocks, onAddPress, onB
   }, []);
 
   useEffect(() => {
-    initDatabase();
     reload();
     requestNotificationPermissions().then((granted) => {
       setNotificationsEnabled(granted);
@@ -157,7 +155,7 @@ export default function AssignmentListScreen({ onOpenTimeBlocks, onAddPress, onB
       <View style={styles.headerRow}>
         {onBackToHome && (
           <TouchableOpacity onPress={onBackToHome}>
-            <Text style={styles.backText}>‹ Home</Text>
+            <Text style={styles.backText}>‹ Back to Home</Text>
           </TouchableOpacity>
         )}
         <Text style={styles.header}>Assignments</Text>

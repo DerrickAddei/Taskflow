@@ -390,13 +390,64 @@ function toLocalDateString(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+function requireValidDateTime(value: string | null, field: string): string {
+  if (!value || !Number.isFinite(new Date(value).getTime())) {
+    throw new Error(`${field} must be a valid date and time.`);
+  }
+  return value;
+}
+
+function requireValidDuration(assignment: Assignment): number {
+  const duration = assignment.estimatedMinutes;
+  if (duration === null || !Number.isFinite(duration) || duration <= 0) {
+    throw new Error(`Floating task "${assignment.title}" must have a positive estimated duration.`);
+  }
+  return duration;
+}
+
+function requireValidDifficulty(assignment: Assignment): number {
+  const difficulty = assignment.difficulty;
+  if (difficulty === null || !Number.isInteger(difficulty) || difficulty < 1 || difficulty > 5) {
+    throw new Error(`Floating task "${assignment.title}" must have a difficulty from 1 to 5.`);
+  }
+  return difficulty;
+}
+
+function validateAssignmentsForSync(assignments: Assignment[]): void {
+  for (const assignment of assignments) {
+    if (assignment.taskType === 'fixed') {
+      const start = requireValidDateTime(assignment.startTime, `Fixed task "${assignment.title}" startTime`);
+      const end = requireValidDateTime(assignment.endTime, `Fixed task "${assignment.title}" endTime`);
+      if (new Date(end) <= new Date(start)) {
+        throw new Error(`Fixed task "${assignment.title}" must end after it starts.`);
+      }
+    } else {
+      requireValidDateTime(assignment.dueDate, `Floating task "${assignment.title}" dueDate`);
+      requireValidDuration(assignment);
+      requireValidDifficulty(assignment);
+    }
+  }
+}
+
 function buildBlockEvent(assignment: Assignment, slot: { start: Date; end: Date }) {
+  const dueDate = requireValidDateTime(
+    assignment.dueDate,
+    `Floating task "${assignment.title}" dueDate`
+  );
+  const difficulty = requireValidDifficulty(assignment);
+  if (
+    !Number.isFinite(slot.start.getTime()) ||
+    !Number.isFinite(slot.end.getTime()) ||
+    slot.end <= slot.start
+  ) {
+    throw new Error(`Floating task "${assignment.title}" has an invalid calendar slot.`);
+  }
   return {
     summary: `📚 ${assignment.title}`,
     description: [
       assignment.subject ? `Subject: ${assignment.subject}` : null,
-      `Difficulty: ${assignment.difficulty}/5`,
-      `Due: ${new Date(assignment.dueDate as string).toLocaleString()}`,
+      `${assignment.categoryId === 'school' ? 'Difficulty' : 'Priority'}: ${difficulty}/5`,
+      `Due: ${new Date(dueDate).toLocaleString()}`,
       assignment.notes ? `Notes: ${assignment.notes}` : null,
       '',
       '(Auto-scheduled by Assignment Tracker. Drag it to a new time and the app will leave it there.)',
@@ -425,6 +476,17 @@ function buildBlockEvent(assignment: Assignment, slot: { start: Date; end: Date 
  * source of truth by definition.
  */
 function buildFixedEvent(assignment: Assignment) {
+  const startTime = requireValidDateTime(
+    assignment.startTime,
+    `Fixed task "${assignment.title}" startTime`
+  );
+  const endTime = requireValidDateTime(
+    assignment.endTime,
+    `Fixed task "${assignment.title}" endTime`
+  );
+  if (new Date(endTime) <= new Date(startTime)) {
+    throw new Error(`Fixed task "${assignment.title}" must end after it starts.`);
+  }
   return {
     summary: `📌 ${assignment.title}`,
     description: [
@@ -434,8 +496,8 @@ function buildFixedEvent(assignment: Assignment) {
     ]
       .filter((l) => l !== null)
       .join('\n'),
-    start: { dateTime: assignment.startTime as string },
-    end: { dateTime: assignment.endTime as string },
+    start: { dateTime: startTime },
+    end: { dateTime: endTime },
     extendedProperties: {
       private: { assignmentTrackerId: assignment.id, managedBy: MANAGED_BY, kind: 'fixed' },
     },
@@ -443,7 +505,9 @@ function buildFixedEvent(assignment: Assignment) {
 }
 
 function buildWarningEvent(assignment: Assignment, now: Date, reason: string) {
-  const due = new Date(assignment.dueDate as string);
+  const due = new Date(
+    requireValidDateTime(assignment.dueDate, `Floating task "${assignment.title}" dueDate`)
+  );
   const markerDay = due > now ? due : now;
   const nextDay = new Date(markerDay);
   nextDay.setDate(nextDay.getDate() + 1);
@@ -536,14 +600,20 @@ export async function syncAssignmentsToCalendar(
   onEventLinked: (assignmentId: string, googleCalendarEventId: string) => void,
   now: Date = new Date()
 ): Promise<SyncSummary> {
+  validateAssignmentsForSync(assignments);
+
   const results: SyncResult[] = [];
   const fixedAssignments = assignments.filter((a) => a.taskType === 'fixed');
   const prioritizedAssignments = sortByPriority(assignments.filter((a) => a.taskType === 'floating'));
   const idsBeingSynced = new Set(assignments.map((a) => a.id));
 
   const relevantTimes = [
-    ...prioritizedAssignments.map((a) => new Date(a.dueDate as string).getTime()),
-    ...fixedAssignments.map((a) => new Date(a.endTime as string).getTime()),
+    ...prioritizedAssignments.map((a) =>
+      new Date(requireValidDateTime(a.dueDate, `Floating task "${a.title}" dueDate`)).getTime()
+    ),
+    ...fixedAssignments.map((a) =>
+      new Date(requireValidDateTime(a.endTime, `Fixed task "${a.title}" endTime`)).getTime()
+    ),
   ];
   const latestRelevant = relevantTimes.length > 0 ? Math.max(...relevantTimes) : 0;
   const windowEnd = new Date(Math.max(latestRelevant, now.getTime() + DAY_MS));
@@ -597,7 +667,10 @@ export async function syncAssignmentsToCalendar(
       const existingBlock = blockByAssignment.get(assignment.id);
       const { id, created } = await saveCalendarEvent(buildFixedEvent(assignment), existingBlock?.id);
       onEventLinked(assignment.id, id);
-      busyWorkingCopy.push({ start: assignment.startTime as string, end: assignment.endTime as string });
+      busyWorkingCopy.push({
+        start: requireValidDateTime(assignment.startTime, `Fixed task "${assignment.title}" startTime`),
+        end: requireValidDateTime(assignment.endTime, `Fixed task "${assignment.title}" endTime`),
+      });
       results.push({ title: assignment.title, status: created ? 'created' : 'updated' });
     } catch (e: any) {
       results.push({ title: assignment.title, status: 'failed', reason: e.message ?? String(e) });
@@ -621,8 +694,10 @@ export async function syncAssignmentsToCalendar(
         continue;
       }
 
-      const dueDate = new Date(assignment.dueDate as string);
-      const slot = findNextAvailableSlot(busyWorkingCopy, assignment.estimatedMinutes as number, now, dueDate);
+      const dueDate = new Date(
+        requireValidDateTime(assignment.dueDate, `Floating task "${assignment.title}" dueDate`)
+      );
+      const slot = findNextAvailableSlot(busyWorkingCopy, requireValidDuration(assignment), now, dueDate);
 
       if (slot) {
         const { id, created } = await saveCalendarEvent(buildBlockEvent(assignment, slot), existingBlock?.id);
