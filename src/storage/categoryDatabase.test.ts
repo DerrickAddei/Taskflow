@@ -4,6 +4,7 @@ const mockState = {
   categories: [] as any[],
   customColors: [] as any[],
   assignments: [] as any[],
+  appSettings: [] as any[],
 };
 
 jest.mock('expo-sqlite', () => ({
@@ -29,6 +30,7 @@ jest.mock('expo-sqlite', () => ({
         if (sql.startsWith('SELECT * FROM categories')) return mockState.categories;
         if (sql.startsWith('SELECT * FROM custom_colors')) return mockState.customColors;
         if (sql.startsWith('SELECT * FROM assignments')) return mockState.assignments;
+        if (sql.includes('FROM app_settings WHERE key = ?')) return mockState.appSettings;
         return [];
       }),
       getFirstSync: jest.fn((sql: string, params: any[] = []) => {
@@ -52,6 +54,9 @@ jest.mock('expo-sqlite', () => ({
         }
         if (sql.includes('FROM assignments WHERE id = ?')) {
           return mockState.assignments.find((assignment) => assignment.id === params[0]) ?? null;
+        }
+        if (sql.includes('FROM app_settings WHERE key = ?')) {
+          return mockState.appSettings.find((setting) => setting.key === params[0]) ?? null;
         }
         return null;
       }),
@@ -83,6 +88,14 @@ jest.mock('expo-sqlite', () => ({
           mockState.categories = mockState.categories.filter((category) => category.id !== params[0]);
         } else if (sql.includes('DELETE FROM custom_colors')) {
           mockState.customColors = mockState.customColors.filter((color) => color.id !== params[0]);
+        } else if (sql.includes('INSERT INTO app_settings')) {
+          const existing = mockState.appSettings.find((setting) => setting.key === params[0]);
+          if (existing) {
+            existing.value = params[1];
+            existing.updatedAt = params[2];
+          } else {
+            mockState.appSettings.push({ key: params[0], value: params[1], updatedAt: params[2] });
+          }
         }
       }),
     };
@@ -92,9 +105,12 @@ jest.mock('expo-sqlite', () => ({
 
 import {
   createCategory,
+  createCustomColor,
   deleteCategoryAndReassign,
   getCategories,
+  getBooleanSetting,
   initDatabase,
+  setBooleanSetting,
   updateCategory,
 } from './database';
 
@@ -102,6 +118,7 @@ beforeEach(() => {
   mockState.categories = [];
   mockState.customColors = [];
   mockState.assignments = [];
+  mockState.appSettings = [];
   jest.clearAllMocks();
 });
 
@@ -138,5 +155,17 @@ describe('category database lifecycle', () => {
     expect(deleteCategoryAndReassign('hobbies', 'personal')).toBe(1);
     expect(mockState.assignments[0].categoryId).toBe('personal');
     expect(() => deleteCategoryAndReassign('personal')).toThrow('protected');
+  });
+
+  test('custom colors reject built-in preset hex codes', () => {
+    initDatabase();
+    expect(() => createCustomColor('Teal preset', '#14b8a6')).toThrow('built-in presets');
+  });
+
+  test('calendar pin setting defaults true and persists false', () => {
+    initDatabase();
+    expect(getBooleanSetting('keepManuallyMovedTasksPinned', true)).toBe(true);
+    setBooleanSetting('keepManuallyMovedTasksPinned', false);
+    expect(getBooleanSetting('keepManuallyMovedTasksPinned', true)).toBe(false);
   });
 });

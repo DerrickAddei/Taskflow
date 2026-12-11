@@ -5,9 +5,10 @@ import {
   getCompletedAssignments,
   updateAssignment,
   deleteAssignment,
+  getBooleanSetting,
 } from '@/storage/database';
 import { Assignment } from '@/models/Assignment';
-import { sortAssignmentsForDisplay, computeDisplayPriorityScore } from '@/services/priorityScoring';
+import { sortAssignmentsForDisplay, formatDueBadge } from '@/services/priorityScoring';
 import {
   useGoogleAuth,
   syncAssignmentsToCalendar,
@@ -118,9 +119,10 @@ export default function AssignmentListScreen({ onOpenTimeBlocks, onAddPress, onB
     }
     setSyncing(true);
     try {
+      const keepPinned = getBooleanSetting('keepManuallyMovedTasksPinned', true);
       const { results, removed } = await syncAssignmentsToCalendar(list, (assignmentId, eventId) => {
         updateAssignment(assignmentId, { googleCalendarEventId: eventId });
-      });
+      }, new Date(), categories, keepPinned);
       reload();
       const created = results.filter((r) => r.status === 'created' || r.status === 'updated').length;
       const skipped = results.filter((r) => r.status === 'skipped');
@@ -214,7 +216,11 @@ export default function AssignmentListScreen({ onOpenTimeBlocks, onAddPress, onB
                 <Text style={styles.meta}>
                   {item.taskType === 'fixed'
                     ? `Fixed · ${item.startTime ? new Date(item.startTime).toLocaleString() : ''}`
-                    : `Due ${item.dueDate ? new Date(item.dueDate).toLocaleDateString() : '—'} · Difficulty ${item.difficulty}/5 · ${item.estimatedMinutes}m · priority ${computeDisplayPriorityScore(item).toFixed(2)}`}
+                    : `${formatDueBadge(item.dueDate)} · ${
+                        (categoryFor(item.categoryId)?.formStyle ?? (item.categoryId === 'school' ? 'academic' : 'simple')) === 'academic'
+                          ? `Difficulty ${item.difficulty}/5`
+                          : `Priority ${item.difficulty}/5`
+                      } · ${item.estimatedMinutes}m`}
                 </Text>
               </View>
               <View style={styles.actions}>

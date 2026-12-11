@@ -2,7 +2,7 @@ import * as SQLite from 'expo-sqlite';
 import { Assignment, NewAssignmentInput, validateNewAssignment } from '@/models/Assignment';
 import { TaskType } from '@/models/Assignment';
 import { TimeBlock, NewTimeBlockInput, validateNewTimeBlock } from '@/models/TimeBlock';
-import { Category, CustomColor, FormStyle, normalizeHex, titleCaseCategoryId } from '@/models/Category';
+import { BUILT_IN_PRESET_COLORS, Category, CustomColor, FormStyle, normalizeHex, titleCaseCategoryId } from '@/models/Category';
 
 const db = SQLite.openDatabaseSync('assignment_tracker.db');
 
@@ -116,6 +116,13 @@ export function initDatabase(): void {
       name TEXT NOT NULL,
       hex TEXT NOT NULL UNIQUE,
       createdAt TEXT NOT NULL
+    );
+  `);
+  db.execSync(`
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY NOT NULL,
+      value TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
     );
   `);
 
@@ -358,6 +365,9 @@ export function createCustomColor(nameOrInput: string | { name: string; hex: str
   const name = typeof nameOrInput === 'string' ? nameOrInput.trim() : nameOrInput.name.trim();
   const hex = normalizeHex(typeof nameOrInput === 'string' ? (hexArg ?? '') : nameOrInput.hex);
   if (!name) throw new Error('Custom color name is required.');
+  if (BUILT_IN_PRESET_COLORS.includes(hex as (typeof BUILT_IN_PRESET_COLORS)[number])) {
+    throw new Error(`The color ${hex} is already one of the built-in presets.`);
+  }
   if (db.getFirstSync('SELECT id FROM custom_colors WHERE hex = ?', [hex])) {
     throw new Error(`The custom color ${hex} is already saved.`);
   }
@@ -369,6 +379,24 @@ export function createCustomColor(nameOrInput: string | { name: string; hex: str
 
 export function deleteCustomColor(id: string): void {
   db.runSync('DELETE FROM custom_colors WHERE id = ?', [id]);
+}
+
+export function getBooleanSetting(key: string, defaultValue: boolean): boolean {
+  const row = db.getFirstSync(
+    'SELECT value FROM app_settings WHERE key = ?',
+    [key]
+  ) as { value: string } | null;
+  if (!row) return defaultValue;
+  return row.value === 'true';
+}
+
+export function setBooleanSetting(key: string, value: boolean): void {
+  db.runSync(
+    `INSERT INTO app_settings (key, value, updatedAt)
+     VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updatedAt = excluded.updatedAt`,
+    [key, value ? 'true' : 'false', new Date().toISOString()]
+  );
 }
 
 function cryptoRandomId(): string {

@@ -247,3 +247,24 @@ export function computeDisplayPriorityScore(
   // never round into the next bucket down due to float rounding.
   return bucket - secondary * 0.999;
 }
+
+export function formatDueBadge(dueDate: string | null | undefined, now: Date = new Date()): string {
+  if (!dueDate) return '';
+  const due = new Date(dueDate);
+  if (!Number.isFinite(due.getTime())) return '';
+
+  const startOfToday = new Date(now);
+  startOfToday.setHours(0, 0, 0, 0);
+  const startOfDueDay = new Date(due);
+  startOfDueDay.setHours(0, 0, 0, 0);
+  const dayMs = 24 * 60 * 60 * 1000;
+  const daysDifference = Math.round((startOfDueDay.getTime() - startOfToday.getTime()) / dayMs);
+
+  if (daysDifference < 0) {
+    const overdueDays = Math.abs(daysDifference);
+    return overdueDays === 1 ? 'Overdue' : `Overdue ${overdueDays}d`;
+  }
+  if (daysDifference === 0) return 'Due today';
+  if (daysDifference === 1) return 'Due tomorrow';
+  return `Due in ${daysDifference}d`;
+}

@@ -613,7 +613,8 @@ export async function syncAssignmentsToCalendar(
   assignments: Assignment[],
   onEventLinked: (assignmentId: string, googleCalendarEventId: string) => void,
   now: Date = new Date(),
-  categories?: Category[]
+  categories?: Category[],
+  keepManuallyMovedTasksPinned = true
 ): Promise<SyncSummary> {
   validateAssignmentsForSync(assignments);
   const categoryMap =
@@ -673,7 +674,7 @@ export async function syncAssignmentsToCalendar(
     }
   }
 
-  for (const event of pinnedByAssignment.values()) {
+  for (const event of keepManuallyMovedTasksPinned ? pinnedByAssignment.values() : []) {
     busyWorkingCopy.push({
       start: event.start!.dateTime as string,
       end: new Date(
@@ -714,7 +715,9 @@ export async function syncAssignmentsToCalendar(
       const staleWarningIds = warningIdsByAssignment.get(assignment.id) ?? [];
       const existingBlock = blockByAssignment.get(assignment.id);
 
-      const pinned = pinnedByAssignment.get(assignment.id);
+      const pinned = keepManuallyMovedTasksPinned
+        ? pinnedByAssignment.get(assignment.id)
+        : undefined;
       if (pinned) {
         onEventLinked(assignment.id, pinned.id);
         for (const staleWarningId of staleWarningIds) {

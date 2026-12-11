@@ -4,12 +4,13 @@ import {
   Modal,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { Category, CustomColor, normalizeHex, isValidHex } from '@/models/Category';
+import { BUILT_IN_PRESET_COLORS, Category, CustomColor, normalizeHex, isValidHex } from '@/models/Category';
 import { TaskType } from '@/models/Assignment';
 import {
   createCategory,
@@ -19,6 +20,8 @@ import {
   getCategories,
   getCategoryTaskCount,
   getCustomColors,
+  getBooleanSetting,
+  setBooleanSetting,
   updateCategory,
 } from '@/storage/database';
 import { useAppTheme, ThemeColors } from '@/theme/colors';
@@ -28,10 +31,23 @@ interface SettingsScreenProps {
   onOpenTimeBlocks: () => void;
 }
 
-const PRESET_COLORS = [
-  '#8B5CF6', '#EF4444', '#EAB308', '#22C55E', '#0EA5E9',
-  '#14B8A6', '#F97316', '#EC4899', '#6366F1', '#64748B',
-];
+const PRESET_COLORS = [...BUILT_IN_PRESET_COLORS];
+const CUSTOM_COLOR_DEFAULT = '#3B82F6';
+
+function hexToRgb(hex: string): { r: number; g: number; b: number } | null {
+  if (!isValidHex(hex)) return null;
+  const normalized = normalizeHex(hex);
+  return {
+    r: parseInt(normalized.slice(1, 3), 16),
+    g: parseInt(normalized.slice(3, 5), 16),
+    b: parseInt(normalized.slice(5, 7), 16),
+  };
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const channel = (value: number) => Math.min(255, Math.max(0, value)).toString(16).padStart(2, '0');
+  return `#${channel(r)}${channel(g)}${channel(b)}`.toUpperCase();
+}
 
 export default function SettingsScreen({ onBack, onOpenTimeBlocks }: SettingsScreenProps) {
   const { colors } = useAppTheme();
@@ -41,15 +57,17 @@ export default function SettingsScreen({ onBack, onOpenTimeBlocks }: SettingsScr
   const [editorVisible, setEditorVisible] = useState(false);
   const [editing, setEditing] = useState<Category | null>(null);
   const [name, setName] = useState('');
-  const [hex, setHex] = useState(PRESET_COLORS[0]);
+  const [hex, setHex] = useState<string>(PRESET_COLORS[0]);
   const [defaultTaskType, setDefaultTaskType] = useState<TaskType>('fixed');
   const [formStyle, setFormStyle] = useState<'academic' | 'simple'>('simple');
   const [customName, setCustomName] = useState('');
-  const [customHex, setCustomHex] = useState('#14B8A6');
+  const [customHex, setCustomHex] = useState(CUSTOM_COLOR_DEFAULT);
+  const [keepPinned, setKeepPinned] = useState(true);
 
   const reload = useCallback(() => {
     setCategories(getCategories());
     setCustomColors(getCustomColors());
+    setKeepPinned(getBooleanSetting('keepManuallyMovedTasksPinned', true));
   }, []);
 
   useEffect(() => {
@@ -127,7 +145,7 @@ export default function SettingsScreen({ onBack, onOpenTimeBlocks }: SettingsScr
     try {
       createCustomColor(customName, customHex);
       setCustomName('');
-      setCustomHex('#14B8A6');
+      setCustomHex(CUSTOM_COLOR_DEFAULT);
       reload();
     } catch (error) {
       Alert.alert('Could not save color', error instanceof Error ? error.message : String(error));
@@ -135,9 +153,23 @@ export default function SettingsScreen({ onBack, onOpenTimeBlocks }: SettingsScr
   };
 
   const allColorChoices = [
-    ...PRESET_COLORS.map((value) => ({ name: value, hex: value })),
-    ...customColors.map((item) => ({ name: item.name, hex: item.hex })),
-  ];
+    ...PRESET_COLORS.map((hex, index) => ({ key: `preset-${hex}-${index}`, hex })),
+    ...customColors.map((item) => ({ key: `custom-${item.id}`, hex: item.hex })),
+  ].filter((choice, index, choices) =>
+    choices.findIndex((candidate) => candidate.hex === choice.hex) === index
+  );
+
+  const customRgb = hexToRgb(customHex) ?? { r: 59, g: 130, b: 246 };
+
+  const updateCustomChannel = (channel: 'r' | 'g' | 'b', value: number) => {
+    const rgb = hexToRgb(customHex) ?? customRgb;
+    const next = { ...rgb, [channel]: Math.min(255, Math.max(0, value)) };
+    setCustomHex(rgbToHex(next.r, next.g, next.b));
+  };
+
+  const updateCustomHex = (value: string) => {
+    setCustomHex(value);
+  };
 
   return (
     <View style={styles.container}>
@@ -181,6 +213,23 @@ export default function SettingsScreen({ onBack, onOpenTimeBlocks }: SettingsScr
           <Text style={styles.linkText}>Do Not Disturb / Time Blocks →</Text>
         </TouchableOpacity>
 
+        <Text style={styles.sectionTitle}>Calendar Sync</Text>
+        <View style={styles.settingRow}>
+          <View style={styles.settingMain}>
+            <Text style={styles.settingLabel}>Keep manually moved tasks pinned</Text>
+            <Text style={styles.settingHelper}>
+              When off, Re-sync moves dragged floating tasks back into open slots and out of Do Not Disturb.
+            </Text>
+          </View>
+          <Switch
+            value={keepPinned}
+            onValueChange={(value) => {
+              setKeepPinned(value);
+              setBooleanSetting('keepManuallyMovedTasksPinned', value);
+            }}
+          />
+        </View>
+
         <Text style={styles.sectionTitle}>Saved Custom Colors</Text>
         <View style={[styles.preview, { backgroundColor: isValidHex(customHex) ? normalizeHex(customHex) : '#FFFFFF' }]} />
         <TextInput
@@ -193,11 +242,35 @@ export default function SettingsScreen({ onBack, onOpenTimeBlocks }: SettingsScr
         <TextInput
           style={styles.input}
           value={customHex}
-          onChangeText={setCustomHex}
+          onChangeText={updateCustomHex}
           autoCapitalize="characters"
-          placeholder="#14B8A6"
+          placeholder="#RRGGBB"
           placeholderTextColor={colors.placeholder}
         />
+        {([
+          ['Red', 'r', customRgb.r],
+          ['Green', 'g', customRgb.g],
+          ['Blue', 'b', customRgb.b],
+        ] as const).map(([label, channel, value]) => (
+          <View key={channel} style={styles.rgbRow}>
+            <Text style={styles.rgbLabel}>{label} {value}</Text>
+            <TouchableOpacity
+              style={styles.stepButton}
+              onPress={() => updateCustomChannel(channel, value - 5)}
+            >
+              <Text style={styles.stepButtonText}>−</Text>
+            </TouchableOpacity>
+            <View style={styles.rgbTrack}>
+              <View style={[styles.rgbFill, { width: `${(value / 255) * 100}%` }]} />
+            </View>
+            <TouchableOpacity
+              style={styles.stepButton}
+              onPress={() => updateCustomChannel(channel, value + 5)}
+            >
+              <Text style={styles.stepButtonText}>+</Text>
+            </TouchableOpacity>
+          </View>
+        ))}
         <TouchableOpacity style={styles.saveButton} onPress={saveCustomColor}>
           <Text style={styles.saveButtonText}>Save Custom Color</Text>
         </TouchableOpacity>
@@ -243,7 +316,7 @@ export default function SettingsScreen({ onBack, onOpenTimeBlocks }: SettingsScr
                 const inUse = categories.some((item) => item.color === choice.hex && item.id !== editing?.id);
                 return (
                   <TouchableOpacity
-                    key={choice.hex}
+                    key={choice.key}
                     disabled={inUse}
                     onPress={() => setHex(choice.hex)}
                     style={[
@@ -331,6 +404,16 @@ function createStyles(colors: ThemeColors) {
     linkText: { color: colors.accent, fontWeight: '700' },
     preview: { height: 44, borderRadius: 8, borderWidth: 1, borderColor: colors.border, marginBottom: 8 },
     input: { borderWidth: 1, borderColor: colors.border, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, marginBottom: 8, color: colors.text, backgroundColor: colors.surface },
+    settingRow: { flexDirection: 'row', alignItems: 'center', borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, padding: 12, marginBottom: 8 },
+    settingMain: { flex: 1, paddingRight: 12 },
+    settingLabel: { color: colors.text, fontSize: 15, fontWeight: '700' },
+    settingHelper: { color: colors.secondaryText, fontSize: 12, marginTop: 4 },
+    rgbRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
+    rgbLabel: { width: 82, color: colors.text, fontSize: 13, fontWeight: '700' },
+    stepButton: { width: 38, height: 38, borderRadius: 19, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+    stepButtonText: { color: colors.accent, fontSize: 20, fontWeight: '700' },
+    rgbTrack: { flex: 1, height: 10, borderRadius: 5, backgroundColor: colors.border, marginHorizontal: 8, overflow: 'hidden' },
+    rgbFill: { height: '100%', backgroundColor: colors.accent },
     saveButton: { backgroundColor: colors.accent, borderRadius: 8, paddingVertical: 12, alignItems: 'center', marginTop: 8 },
     saveButtonText: { color: colors.accentText, fontWeight: '700' },
     modal: { flex: 1, backgroundColor: colors.background, paddingTop: 60 },
