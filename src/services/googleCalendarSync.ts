@@ -622,13 +622,16 @@ export async function syncAssignmentsToCalendar(
   const busyWorkingCopy = eventsToBusyIntervals(upcomingEvents);
   busyWorkingCopy.push(...expandTimeBlocksToBusyIntervals(getTimeBlocks(), now, windowEnd));
 
+  const managedWindowEnd = new Date(
+    Math.max(now.getTime() + 365 * DAY_MS, windowEnd.getTime() + DAY_MS)
+  );
   const ourEvents = await listCalendarEvents(
     new Date(now.getTime() - 90 * DAY_MS),
-    new Date(now.getTime() + 365 * DAY_MS),
+    managedWindowEnd,
     true
   );
   const blockByAssignment = new Map<string, CalendarEvent>();
-  const warningIdByAssignment = new Map<string, string>();
+  const warningIdsByAssignment = new Map<string, string[]>();
   const pinnedByAssignment = new Map<string, CalendarEvent>();
   const orphans: CalendarEvent[] = [];
 
@@ -639,7 +642,9 @@ export async function syncAssignmentsToCalendar(
     if (!idsBeingSynced.has(assignmentId)) {
       orphans.push(event);
     } else if (props.kind === 'warning') {
-      warningIdByAssignment.set(assignmentId, event.id);
+      const warningIds = warningIdsByAssignment.get(assignmentId) ?? [];
+      warningIds.push(event.id);
+      warningIdsByAssignment.set(assignmentId, warningIds);
     } else {
       blockByAssignment.set(assignmentId, event);
       // A fixed event is never "pinned" by a manual drag — it's always
@@ -667,6 +672,15 @@ export async function syncAssignmentsToCalendar(
       const existingBlock = blockByAssignment.get(assignment.id);
       const { id, created } = await saveCalendarEvent(buildFixedEvent(assignment), existingBlock?.id);
       onEventLinked(assignment.id, id);
+      const warningIds = warningIdsByAssignment.get(assignment.id) ?? [];
+      for (const warningId of warningIds) {
+        await deleteCalendarEvent(warningId).catch((error) => {
+          console.warn(
+            `Failed to delete stale warning event ${warningId} for fixed task "${assignment.title}":`,
+            error
+          );
+        });
+      }
       busyWorkingCopy.push({
         start: requireValidDateTime(assignment.startTime, `Fixed task "${assignment.title}" startTime`),
         end: requireValidDateTime(assignment.endTime, `Fixed task "${assignment.title}" endTime`),
@@ -679,13 +693,20 @@ export async function syncAssignmentsToCalendar(
 
   for (const assignment of prioritizedAssignments) {
     try {
-      const staleWarningId = warningIdByAssignment.get(assignment.id);
+      const staleWarningIds = warningIdsByAssignment.get(assignment.id) ?? [];
       const existingBlock = blockByAssignment.get(assignment.id);
 
       const pinned = pinnedByAssignment.get(assignment.id);
       if (pinned) {
         onEventLinked(assignment.id, pinned.id);
-        if (staleWarningId) await deleteCalendarEvent(staleWarningId).catch(() => {});
+        for (const staleWarningId of staleWarningIds) {
+          await deleteCalendarEvent(staleWarningId).catch((error) => {
+            console.warn(
+              `Failed to delete stale warning event ${staleWarningId} for pinned floating task "${assignment.title}":`,
+              error
+            );
+          });
+        }
         results.push({
           title: assignment.title,
           status: 'kept',
@@ -706,14 +727,34 @@ export async function syncAssignmentsToCalendar(
           start: slot.start.toISOString(),
           end: new Date(slot.end.getTime() + BREAK_MINUTES * MINUTE_MS).toISOString(),
         });
-        if (staleWarningId) await deleteCalendarEvent(staleWarningId).catch(() => {});
+        for (const staleWarningId of staleWarningIds) {
+          await deleteCalendarEvent(staleWarningId).catch((error) => {
+            console.warn(
+              `Failed to delete stale warning event ${staleWarningId} for floating task "${assignment.title}":`,
+              error
+            );
+          });
+        }
         results.push({ title: assignment.title, status: created ? 'created' : 'updated' });
       } else {
         const reason =
           dueDate <= now ? 'Already past its due time.' : 'No open time before the due date.';
-        await saveCalendarEvent(buildWarningEvent(assignment, now, reason), staleWarningId);
+        await saveCalendarEvent(buildWarningEvent(assignment, now, reason), staleWarningIds[0]);
+        for (const duplicateWarningId of staleWarningIds.slice(1)) {
+          await deleteCalendarEvent(duplicateWarningId).catch((error) => {
+            console.warn(
+              `Failed to delete duplicate warning event ${duplicateWarningId} for floating task "${assignment.title}":`,
+              error
+            );
+          });
+        }
         if (existingBlock?.end?.dateTime && new Date(existingBlock.end.dateTime) > now) {
-          await deleteCalendarEvent(existingBlock.id).catch(() => {});
+          await deleteCalendarEvent(existingBlock.id).catch((error) => {
+            console.warn(
+              `Failed to delete existing calendar block ${existingBlock.id} for floating task "${assignment.title}":`,
+              error
+            );
+          });
         }
         results.push({ title: assignment.title, status: 'skipped', reason });
       }
@@ -730,7 +771,10 @@ export async function syncAssignmentsToCalendar(
     try {
       await deleteCalendarEvent(event.id);
       removed++;
-    } catch {
+    } catch (error) {
+      if (isWarning) {
+        console.warn(`Failed to delete orphan warning event ${event.id}:`, error);
+      }
       // Best effort: the next sync will try again.
     }
   }
@@ -745,5 +789,14 @@ export async function removeAssignmentFromCalendar(assignmentId: string): Promis
     true,
     `assignmentTrackerId=${assignmentId}`
   );
-  await Promise.all(events.map((e) => deleteCalendarEvent(e.id).catch(() => {})));
+  await Promise.all(
+    events.map((event) =>
+      deleteCalendarEvent(event.id).catch((error) => {
+        console.warn(
+          `Failed to delete calendar event ${event.id} for removed assignment ${assignmentId}:`,
+          error
+        );
+      })
+    )
+  );
 }

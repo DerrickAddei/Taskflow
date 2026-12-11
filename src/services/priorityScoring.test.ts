@@ -22,6 +22,17 @@ jest.mock('expo-notifications', () => ({
   SchedulableTriggerInputTypes: { DATE: 'date' },
 }));
 jest.mock('@/storage/database', () => ({ getTimeBlocks: () => [] }));
+jest.mock('expo-secure-store', () => ({
+  getItemAsync: jest.fn(async () =>
+    JSON.stringify({
+      accessToken: 'offline-test-token',
+      refreshToken: 'offline-test-refresh',
+      expiresAt: 4102444800000,
+    })
+  ),
+  setItemAsync: jest.fn(async () => undefined),
+  deleteItemAsync: jest.fn(async () => undefined),
+}));
 
 const NOW = new Date('2026-10-01T09:00:00');
 
@@ -41,6 +52,59 @@ function makeAssignment(overrides: Partial<Assignment>): Assignment {
     updatedAt: NOW.toISOString(),
     ...overrides,
   };
+}
+
+function mockOfflineCalendar(events: object[]) {
+  const deletedIds: string[] = [];
+  const patchedIds: string[] = [];
+  let createdId = 0;
+
+  const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(
+    async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (method === 'GET') {
+        const items = url.includes('privateExtendedProperty') ? events : [];
+        return new Response(JSON.stringify({ items }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (method === 'DELETE') {
+        deletedIds.push(url.split('/').pop() ?? '');
+        return new Response(null, { status: 204 });
+      }
+
+      if (method === 'PATCH') {
+        const id = url.split('/').pop() ?? '';
+        patchedIds.push(id);
+        return new Response(JSON.stringify({ id, status: 'confirmed' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (method === 'POST') {
+        createdId++;
+        const id = `created-${createdId}`;
+        return new Response(JSON.stringify({ id, status: 'confirmed' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      throw new Error(`Unexpected offline test request: ${method} ${url}`);
+    }
+  );
+
+  return { fetchSpy, deletedIds, patchedIds };
 }
 
 describe('priorityScoring', () => {
@@ -223,6 +287,154 @@ describe('priorityScoring', () => {
         'dueDate must be a valid date and time.'
       );
       expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test('fixed task success deletes all existing warning events for that assignment', async () => {
+    const fixed = makeAssignment({
+      id: 'fixed-warning-task',
+      title: 'Fixed warning cleanup',
+      taskType: 'fixed',
+      dueDate: null,
+      estimatedMinutes: null,
+      difficulty: null,
+      startTime: '2026-10-01T10:00:00.000Z',
+      endTime: '2026-10-01T11:00:00.000Z',
+    });
+    const warnings = [
+      {
+        id: 'fixed-warning-1',
+        status: 'confirmed',
+        start: { date: '2026-10-01' },
+        end: { date: '2026-10-02' },
+        extendedProperties: {
+          private: {
+            managedBy: 'assignment-tracker',
+            assignmentTrackerId: fixed.id,
+            kind: 'warning',
+          },
+        },
+      },
+      {
+        id: 'fixed-warning-2',
+        status: 'confirmed',
+        start: { date: '2026-10-01' },
+        end: { date: '2026-10-02' },
+        extendedProperties: {
+          private: {
+            managedBy: 'assignment-tracker',
+            assignmentTrackerId: fixed.id,
+            kind: 'warning',
+          },
+        },
+      },
+    ];
+    const { fetchSpy, deletedIds } = mockOfflineCalendar(warnings);
+
+    try {
+      await syncAssignmentsToCalendar([fixed], () => {}, NOW);
+      expect(deletedIds).toEqual(
+        expect.arrayContaining(['fixed-warning-1', 'fixed-warning-2'])
+      );
+      expect(deletedIds).toHaveLength(2);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test('floating task success deletes all duplicate warning events', async () => {
+    const floating = makeAssignment({
+      id: 'floating-warning-task',
+      title: 'Floating warning cleanup',
+      dueDate: '2026-10-05T23:59:00.000Z',
+      estimatedMinutes: 60,
+      difficulty: 3,
+    });
+    const warnings = [
+      {
+        id: 'floating-warning-1',
+        status: 'confirmed',
+        start: { date: '2026-10-01' },
+        end: { date: '2026-10-02' },
+        extendedProperties: {
+          private: {
+            managedBy: 'assignment-tracker',
+            assignmentTrackerId: floating.id,
+            kind: 'warning',
+          },
+        },
+      },
+      {
+        id: 'floating-warning-2',
+        status: 'confirmed',
+        start: { date: '2026-10-02' },
+        end: { date: '2026-10-03' },
+        extendedProperties: {
+          private: {
+            managedBy: 'assignment-tracker',
+            assignmentTrackerId: floating.id,
+            kind: 'warning',
+          },
+        },
+      },
+    ];
+    const { fetchSpy, deletedIds } = mockOfflineCalendar(warnings);
+
+    try {
+      await syncAssignmentsToCalendar([floating], () => {}, NOW);
+      expect(deletedIds).toEqual(
+        expect.arrayContaining(['floating-warning-1', 'floating-warning-2'])
+      );
+      expect(deletedIds).toHaveLength(2);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test('floating task that still fails patches first warning and deletes duplicates', async () => {
+    const floating = makeAssignment({
+      id: 'floating-failed-task',
+      title: 'Floating failed cleanup',
+      dueDate: '2026-09-30T23:59:00.000Z',
+      estimatedMinutes: 60,
+      difficulty: 3,
+    });
+    const warnings = [
+      {
+        id: 'failed-warning-1',
+        status: 'confirmed',
+        start: { date: '2026-09-30' },
+        end: { date: '2026-10-01' },
+        extendedProperties: {
+          private: {
+            managedBy: 'assignment-tracker',
+            assignmentTrackerId: floating.id,
+            kind: 'warning',
+          },
+        },
+      },
+      {
+        id: 'failed-warning-2',
+        status: 'confirmed',
+        start: { date: '2026-09-29' },
+        end: { date: '2026-09-30' },
+        extendedProperties: {
+          private: {
+            managedBy: 'assignment-tracker',
+            assignmentTrackerId: floating.id,
+            kind: 'warning',
+          },
+        },
+      },
+    ];
+    const { fetchSpy, deletedIds, patchedIds } = mockOfflineCalendar(warnings);
+
+    try {
+      await syncAssignmentsToCalendar([floating], () => {}, NOW);
+      expect(patchedIds).toContain('failed-warning-1');
+      expect(deletedIds).toEqual(['failed-warning-2']);
     } finally {
       fetchSpy.mockRestore();
     }
