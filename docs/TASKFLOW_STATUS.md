@@ -1,19 +1,16 @@
-# TaskFlow V2 Stabilization Status
-
-This is the working-tree baseline for V2 stabilization. The repository did
-not previously define a complete Phase 1–6 roadmap; this status groups the
-observed implementation and requested deferrals for tracking.
+# TaskFlow V2 Roadmap Status
 
 ## Phase status
 
 | Phase | Scope | Status |
 |---|---|---|
-| 1 | Assignment model, validation, SQLite storage, and priority scoring | Implemented |
-| 2 | Fixed/floating forms, assignment list, and Google Calendar scheduling | Implemented |
-| 3 | Dual-Axis Dashboard and Settings Hub | Deferred; the existing Do Not Disturb screen is not this hub |
-| 4 | Daily digest notifications and background refresh | Implemented; background delivery remains opportunistic |
-| 5 | Recurring Do Not Disturb time blocks | Implemented and used by calendar scheduling |
-| 6 | Quick Voice Add | Deferred; `src/services/geminiParser.ts` exists but is not connected to the active UI |
+| 1 | Infrastructure & Stabilization | Complete |
+| 2 | The Polymorphic Router (Input), including Phase 2.5 stabilization and stale-warning cleanup | Complete |
+| 3A | Dynamic Categories, Custom Colors & Settings Hub | Complete |
+| 3B | Dual-Axis Dashboard (30-day horizontal Macro + vertical Micro agenda) | Next |
+| 4 | Gatekeeper Integrations (Deferred visual conflicts, Canvas iCal listener, Google Calendar Pending Approval Flow) | Queued |
+| 5 | Agentic Upgrades (Reconnect Quick Voice Add `geminiParser.ts`, optional AI toggle, Socratic Negotiator) | Queued |
+| 6 | Standalone iOS Transition (Native build, permanent SQLite storage, reliable 1 PM background digests) | Queued |
 
 ## SQLite schema
 
@@ -50,6 +47,35 @@ Database file: `assignment_tracker.db`.
 | `label` | TEXT | NULL |
 | `createdAt` | TEXT | NOT NULL |
 | `updatedAt` | TEXT | NOT NULL |
+
+`categories`:
+
+| Column | SQLite type | Nullability / default |
+|---|---|---|
+| `id` | TEXT | PRIMARY KEY, NOT NULL |
+| `name` | TEXT | NOT NULL |
+| `color` | TEXT | NOT NULL, UNIQUE |
+| `defaultTaskType` | TEXT | NOT NULL |
+| `formStyle` | TEXT | NOT NULL |
+| `isProtected` | INTEGER | NOT NULL, DEFAULT `0` |
+| `sortOrder` | INTEGER | NOT NULL, DEFAULT `0` |
+| `createdAt` | TEXT | NOT NULL |
+| `updatedAt` | TEXT | NOT NULL |
+
+Fresh databases seed `school` (`School`, `#8B5CF6`), `work` (`Work`, `#EF4444`),
+and `personal` (`Personal`, `#EAB308`, protected). Legacy category IDs found on
+existing assignment rows are preserved as non-protected categories with a
+distinct fallback color. Category colors are unique in the UI and database
+CRUD paths.
+
+`custom_colors`:
+
+| Column | SQLite type | Nullability / default |
+|---|---|---|
+| `id` | TEXT | PRIMARY KEY, NOT NULL |
+| `name` | TEXT | NOT NULL |
+| `hex` | TEXT | NOT NULL, UNIQUE |
+| `createdAt` | TEXT | NOT NULL |
 
 The V1-to-V2 assignments table rebuild runs in a SQLite transaction.
 

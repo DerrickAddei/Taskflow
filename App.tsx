@@ -3,9 +3,10 @@ import { SafeAreaView, StyleSheet, Text, View } from 'react-native';
 import CategorySelectorScreen from '@/screens/CategorySelectorScreen';
 import AssignmentListScreen from '@/screens/AssignmentListScreen';
 import TimeBlockSettingsScreen from '@/screens/TimeBlockSettingsScreen';
+import SettingsScreen from '@/screens/SettingsScreen';
 import { initDatabase } from '@/storage/database';
 
-type Screen = 'categorySelector' | 'list' | 'timeBlocks';
+type Screen = 'categorySelector' | 'list' | 'timeBlocks' | 'settings';
 type DatabaseStatus =
   | { state: 'initializing' }
   | { state: 'ready' }
@@ -13,6 +14,7 @@ type DatabaseStatus =
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('categorySelector');
+  const [timeBlocksReturn, setTimeBlocksReturn] = useState<'list' | 'settings'>('list');
   const [databaseStatus, setDatabaseStatus] = useState<DatabaseStatus>({ state: 'initializing' });
   const initializationStarted = useRef(false);
 
@@ -51,16 +53,29 @@ export default function App() {
   return (
     <SafeAreaView style={{ flex: 1 }}>
       {screen === 'categorySelector' && (
-        <CategorySelectorScreen onSaved={() => {}} onViewAgenda={() => setScreen('list')} />
+        <CategorySelectorScreen
+          onSaved={() => {}}
+          onViewAgenda={() => setScreen('list')}
+          onOpenSettings={() => setScreen('settings')}
+        />
       )}
       {screen === 'list' && (
         <AssignmentListScreen
-          onOpenTimeBlocks={() => setScreen('timeBlocks')}
+          onOpenTimeBlocks={() => { setTimeBlocksReturn('list'); setScreen('timeBlocks'); }}
+          onOpenSettings={() => setScreen('settings')}
           onAddPress={() => setScreen('categorySelector')}
           onBackToHome={() => setScreen('categorySelector')}
         />
       )}
-      {screen === 'timeBlocks' && <TimeBlockSettingsScreen onBack={() => setScreen('list')} />}
+      {screen === 'timeBlocks' && (
+        <TimeBlockSettingsScreen onBack={() => setScreen(timeBlocksReturn)} />
+      )}
+      {screen === 'settings' && (
+        <SettingsScreen
+          onBack={() => setScreen('categorySelector')}
+          onOpenTimeBlocks={() => { setTimeBlocksReturn('settings'); setScreen('timeBlocks'); }}
+        />
+      )}
     </SafeAreaView>
   );
 }

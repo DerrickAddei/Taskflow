@@ -15,7 +15,7 @@ import {
   PriorityConfig,
 } from './priorityScoring';
 import { filterAssignmentsForScope } from './notificationService';
-import { syncAssignmentsToCalendar } from './googleCalendarSync';
+import { getFloatingMetricLabel, syncAssignmentsToCalendar } from './googleCalendarSync';
 
 jest.mock('expo-notifications', () => ({
   setNotificationHandler: () => undefined,
@@ -438,5 +438,17 @@ describe('priorityScoring', () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  test('category form style controls floating calendar metric labels', () => {
+    expect(getFloatingMetricLabel('school', [
+      { id: 'school', name: 'School', color: '#8B5CF6', defaultTaskType: 'floating',
+        formStyle: 'academic', isProtected: false, sortOrder: 0, createdAt: '', updatedAt: '' },
+    ])).toBe('Difficulty');
+    expect(getFloatingMetricLabel('work', [
+      { id: 'work', name: 'Work', color: '#EF4444', defaultTaskType: 'fixed',
+        formStyle: 'simple', isProtected: false, sortOrder: 1, createdAt: '', updatedAt: '' },
+    ])).toBe('Priority');
+    expect(getFloatingMetricLabel('school')).toBe('Difficulty');
   });
 });

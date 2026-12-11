@@ -1,11 +1,10 @@
-export type Category = 'school' | 'ministry' | 'personal';
 export type TaskType = 'fixed' | 'floating';
 export type Difficulty = 1 | 2 | 3 | 4 | 5;
 
 export interface Assignment {
   id: string;
   title: string;
-  categoryId: Category;
+  categoryId: string;
   taskType: TaskType;
 
   // Floating-only — null for fixed tasks.

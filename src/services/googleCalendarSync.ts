@@ -4,7 +4,8 @@ import * as SecureStore from 'expo-secure-store';
 import { useCallback, useEffect, useState } from 'react';
 import { Assignment } from '@/models/Assignment';
 import { TimeBlock } from '@/models/TimeBlock';
-import { getTimeBlocks } from '@/storage/database';
+import { getCategories, getTimeBlocks } from '@/storage/database';
+import { Category } from '@/models/Category';
 import { sortByPriority } from '@/services/priorityScoring';
 
 WebBrowser.maybeCompleteAuthSession();
@@ -429,7 +430,20 @@ function validateAssignmentsForSync(assignments: Assignment[]): void {
   }
 }
 
-function buildBlockEvent(assignment: Assignment, slot: { start: Date; end: Date }) {
+export function getFloatingMetricLabel(
+  categoryId: string,
+  categories?: Category[]
+): 'Difficulty' | 'Priority' {
+  const category = categories?.find((item) => item.id === categoryId);
+  if (category) return category.formStyle === 'academic' ? 'Difficulty' : 'Priority';
+  return categoryId === 'school' ? 'Difficulty' : 'Priority';
+}
+
+function buildBlockEvent(
+  assignment: Assignment,
+  slot: { start: Date; end: Date },
+  categories?: Category[]
+) {
   const dueDate = requireValidDateTime(
     assignment.dueDate,
     `Floating task "${assignment.title}" dueDate`
@@ -446,7 +460,7 @@ function buildBlockEvent(assignment: Assignment, slot: { start: Date; end: Date 
     summary: `📚 ${assignment.title}`,
     description: [
       assignment.subject ? `Subject: ${assignment.subject}` : null,
-      `${assignment.categoryId === 'school' ? 'Difficulty' : 'Priority'}: ${difficulty}/5`,
+      `${getFloatingMetricLabel(assignment.categoryId, categories)}: ${difficulty}/5`,
       `Due: ${new Date(dueDate).toLocaleString()}`,
       assignment.notes ? `Notes: ${assignment.notes}` : null,
       '',
@@ -598,9 +612,13 @@ export interface SyncSummary {
 export async function syncAssignmentsToCalendar(
   assignments: Assignment[],
   onEventLinked: (assignmentId: string, googleCalendarEventId: string) => void,
-  now: Date = new Date()
+  now: Date = new Date(),
+  categories?: Category[]
 ): Promise<SyncSummary> {
   validateAssignmentsForSync(assignments);
+  const categoryMap =
+    categories ??
+    (typeof getCategories === 'function' ? getCategories() : undefined);
 
   const results: SyncResult[] = [];
   const fixedAssignments = assignments.filter((a) => a.taskType === 'fixed');
@@ -721,7 +739,7 @@ export async function syncAssignmentsToCalendar(
       const slot = findNextAvailableSlot(busyWorkingCopy, requireValidDuration(assignment), now, dueDate);
 
       if (slot) {
-        const { id, created } = await saveCalendarEvent(buildBlockEvent(assignment, slot), existingBlock?.id);
+        const { id, created } = await saveCalendarEvent(buildBlockEvent(assignment, slot, categoryMap), existingBlock?.id);
         onEventLinked(assignment.id, id);
         busyWorkingCopy.push({
           start: slot.start.toISOString(),

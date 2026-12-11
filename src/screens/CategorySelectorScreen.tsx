@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
-import { Category, TaskType } from '@/models/Assignment';
+import { TaskType } from '@/models/Assignment';
+import { Category as CategoryRecord } from '@/models/Category';
+import { getCategories } from '@/storage/database';
 import { useAppTheme, ThemeColors } from '@/theme/colors';
 import FixedTaskForm from './FixedTaskForm';
 import AcademicFloatingForm from './AcademicFloatingForm';
@@ -9,25 +11,25 @@ import SimpleFloatingForm from './SimpleFloatingForm';
 interface CategorySelectorScreenProps {
   onSaved: () => void;
   onViewAgenda?: () => void;
+  onOpenSettings?: () => void;
 }
 
-const CATEGORY_OPTIONS: { value: Category; label: string; defaultTaskType: TaskType }[] = [
-  { value: 'school', label: 'School', defaultTaskType: 'floating' },
-  { value: 'ministry', label: 'Ministry', defaultTaskType: 'fixed' },
-  { value: 'personal', label: 'Personal', defaultTaskType: 'fixed' },
-];
-
-export default function CategorySelectorScreen({ onSaved, onViewAgenda }: CategorySelectorScreenProps) {
+export default function CategorySelectorScreen({ onSaved, onViewAgenda, onOpenSettings }: CategorySelectorScreenProps) {
   const { colors } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
-  const [category, setCategory] = useState<Category | null>(null);
+  const [categories, setCategories] = useState<CategoryRecord[]>([]);
+  const [category, setCategory] = useState<string | null>(null);
   const [taskType, setTaskType] = useState<TaskType>('floating');
   const [hasManualTaskTypeOverride, setHasManualTaskTypeOverride] = useState(false);
   const [formVisible, setFormVisible] = useState(false);
 
-  const handleCategoryPress = (option: (typeof CATEGORY_OPTIONS)[number]) => {
-    setCategory(option.value);
+  useEffect(() => {
+    setCategories(getCategories());
+  }, []);
+
+  const handleCategoryPress = (option: CategoryRecord) => {
+    setCategory(option.id);
     if (!hasManualTaskTypeOverride) setTaskType(option.defaultTaskType);
   };
 
@@ -56,16 +58,27 @@ export default function CategorySelectorScreen({ onSaved, onViewAgenda }: Catego
 
   return (
     <View style={styles.container}>
-      <Text style={styles.header}>What are you adding?</Text>
+      <View style={styles.headerRow}>
+        <Text style={styles.header}>What are you adding?</Text>
+        {onOpenSettings && (
+          <TouchableOpacity onPress={onOpenSettings} style={styles.settingsButton}>
+            <Text style={styles.settingsText}>⚙ Settings</Text>
+          </TouchableOpacity>
+        )}
+      </View>
       <View style={styles.categoryRow}>
-        {CATEGORY_OPTIONS.map((option) => (
+        {categories.map((option) => (
           <TouchableOpacity
-            key={option.value}
-            style={[styles.categoryButton, category === option.value && styles.categoryButtonSelected]}
+            key={option.id}
+            style={[
+              styles.categoryButton,
+              { borderTopColor: option.color, borderTopWidth: 5 },
+              category === option.id && styles.categoryButtonSelected,
+            ]}
             onPress={() => handleCategoryPress(option)}
           >
-            <Text style={[styles.categoryButtonText, category === option.value && styles.categoryButtonTextSelected]}>
-              {option.label}
+            <Text style={[styles.categoryButtonText, category === option.id && styles.categoryButtonTextSelected]}>
+              {option.name}
             </Text>
           </TouchableOpacity>
         ))}
@@ -97,10 +110,12 @@ export default function CategorySelectorScreen({ onSaved, onViewAgenda }: Catego
       {category && taskType === 'fixed' && (
         <FixedTaskForm visible={formVisible} categoryId={category} assignment={null} onClose={handleCloseForm} onSaved={handleSaved} />
       )}
-      {category && taskType === 'floating' && category === 'school' && (
+      {category && taskType === 'floating' &&
+        categories.find((item) => item.id === category)?.formStyle === 'academic' && (
         <AcademicFloatingForm visible={formVisible} categoryId={category} assignment={null} onClose={handleCloseForm} onSaved={handleSaved} />
       )}
-      {category && taskType === 'floating' && category !== 'school' && (
+      {category && taskType === 'floating' &&
+        categories.find((item) => item.id === category)?.formStyle !== 'academic' && (
         <SimpleFloatingForm visible={formVisible} categoryId={category} assignment={null} onClose={handleCloseForm} onSaved={handleSaved} />
       )}
     </View>
@@ -110,7 +125,10 @@ export default function CategorySelectorScreen({ onSaved, onViewAgenda }: Catego
 function createStyles(colors: ThemeColors) {
   return StyleSheet.create({
     container: { flex: 1, paddingTop: 60, paddingHorizontal: 16, backgroundColor: colors.background },
+    headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 },
     header: { fontSize: 22, fontWeight: '700', color: colors.text, marginBottom: 20 },
+    settingsButton: { paddingHorizontal: 10, paddingVertical: 6 },
+    settingsText: { color: colors.accent, fontWeight: '700', fontSize: 14 },
     categoryRow: { flexDirection: 'row', gap: 10 },
     categoryButton: { flex: 1, paddingVertical: 20, borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, alignItems: 'center' },
     categoryButtonSelected: { borderColor: colors.accent, borderWidth: 2 },
