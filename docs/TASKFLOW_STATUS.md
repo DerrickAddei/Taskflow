@@ -69,6 +69,16 @@ The V1-to-V2 assignments table rebuild runs in a SQLite transaction.
   requests. Fixed event dates must be valid and ordered; floating due dates
   must be valid.
 
+## Recent bug fixes
+
+- Stale `kind='warning'` events are now tracked as a list per assignment so
+  duplicate warnings are not overwritten or stranded. Fixed and successfully
+  scheduled floating tasks remove all stale warnings; floating tasks that
+  still cannot fit patch one warning and remove duplicates.
+- Managed calendar discovery uses an upper bound of at least 365 days after
+  `now` and one day beyond the sync scheduling window, keeping distant
+  warning events visible to cleanup.
+
 ## Open items and manual verification
 
 - Reconnect Quick Voice Add to a user-facing input flow in a later pass.
