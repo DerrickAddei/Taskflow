@@ -6,6 +6,7 @@ import {
 } from '@/models/Assignment';
 import {
   computeDisplayPriorityScore,
+  formatDueBadge,
   daysUntilDue,
   secondaryScore,
   sortByPriority,
@@ -15,7 +16,7 @@ import {
   PriorityConfig,
 } from './priorityScoring';
 import { filterAssignmentsForScope } from './notificationService';
-import { syncAssignmentsToCalendar } from './googleCalendarSync';
+import { getFloatingMetricLabel, syncAssignmentsToCalendar } from './googleCalendarSync';
 
 jest.mock('expo-notifications', () => ({
   setNotificationHandler: () => undefined,
@@ -437,6 +438,69 @@ describe('priorityScoring', () => {
       expect(deletedIds).toEqual(['failed-warning-2']);
     } finally {
       fetchSpy.mockRestore();
+    }
+  });
+
+  test('category form style controls floating calendar metric labels', () => {
+    expect(getFloatingMetricLabel('school', [
+      { id: 'school', name: 'School', color: '#8B5CF6', defaultTaskType: 'floating',
+        formStyle: 'academic', isProtected: false, sortOrder: 0, createdAt: '', updatedAt: '' },
+    ])).toBe('Difficulty');
+    expect(getFloatingMetricLabel('work', [
+      { id: 'work', name: 'Work', color: '#EF4444', defaultTaskType: 'fixed',
+        formStyle: 'simple', isProtected: false, sortOrder: 1, createdAt: '', updatedAt: '' },
+    ])).toBe('Priority');
+    expect(getFloatingMetricLabel('school')).toBe('Difficulty');
+  });
+
+  test('formatDueBadge returns plain-English dynamic due labels', () => {
+    expect(formatDueBadge('2026-09-29T23:59:00', NOW)).toBe('Overdue 2d');
+    expect(formatDueBadge('2026-10-01T23:59:00', NOW)).toBe('Due today');
+    expect(formatDueBadge('2026-10-02T23:59:00', NOW)).toBe('Due tomorrow');
+    expect(formatDueBadge('2026-10-06T23:59:00', NOW)).toBe('Due in 5d');
+    expect(formatDueBadge('2026-11-15T23:59:00', NOW)).toBe('Due in 45d');
+  });
+
+  test('moved floating blocks stay pinned or reschedule based on the pinning option', async () => {
+    const floating = makeAssignment({
+      id: 'moved-floating',
+      title: 'Moved task',
+      dueDate: '2026-10-05T23:59:00.000Z',
+      estimatedMinutes: 60,
+      difficulty: 3,
+    });
+    const movedEvent = {
+      id: 'moved-event',
+      status: 'confirmed',
+      start: { dateTime: '2026-10-05T20:00:00.000Z' },
+      end: { dateTime: '2026-10-05T21:00:00.000Z' },
+      extendedProperties: {
+        private: {
+          managedBy: 'assignment-tracker',
+          assignmentTrackerId: floating.id,
+          kind: 'block',
+          plannedStart: '2026-10-02T10:00:00.000Z',
+          plannedEnd: '2026-10-02T11:00:00.000Z',
+        },
+      },
+    };
+
+    const pinnedRun = mockOfflineCalendar([movedEvent]);
+    try {
+      await syncAssignmentsToCalendar([floating], () => {}, NOW, undefined, true);
+      expect(pinnedRun.patchedIds).toHaveLength(0);
+      expect(pinnedRun.deletedIds).toHaveLength(0);
+    } finally {
+      pinnedRun.fetchSpy.mockRestore();
+    }
+
+    const rescheduleRun = mockOfflineCalendar([movedEvent]);
+    try {
+      await syncAssignmentsToCalendar([floating], () => {}, NOW, undefined, false);
+      expect(rescheduleRun.patchedIds).toContain('moved-event');
+      expect(rescheduleRun.deletedIds).toHaveLength(0);
+    } finally {
+      rescheduleRun.fetchSpy.mockRestore();
     }
   });
 });

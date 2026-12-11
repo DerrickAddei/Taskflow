@@ -5,9 +5,10 @@ import {
   getCompletedAssignments,
   updateAssignment,
   deleteAssignment,
+  getBooleanSetting,
 } from '@/storage/database';
 import { Assignment } from '@/models/Assignment';
-import { sortAssignmentsForDisplay, computeDisplayPriorityScore } from '@/services/priorityScoring';
+import { sortAssignmentsForDisplay, formatDueBadge } from '@/services/priorityScoring';
 import {
   useGoogleAuth,
   syncAssignmentsToCalendar,
@@ -23,17 +24,20 @@ import AcademicFloatingForm from './AcademicFloatingForm';
 import SimpleFloatingForm from './SimpleFloatingForm';
 import FixedTaskForm from './FixedTaskForm';
 import { useAppTheme, ThemeColors } from '@/theme/colors';
+import { getCategories } from '@/storage/database';
+import { Category as CategoryRecord } from '@/models/Category';
 
 interface AssignmentListScreenProps {
   onOpenTimeBlocks?: () => void;
   /** Add now navigates to CategorySelectorScreen rather than opening a local form. */
   onAddPress: () => void;
   onBackToHome?: () => void;
+  onOpenSettings?: () => void;
 }
 
 type ViewMode = 'active' | 'completed';
 
-export default function AssignmentListScreen({ onOpenTimeBlocks, onAddPress, onBackToHome }: AssignmentListScreenProps) {
+export default function AssignmentListScreen({ onOpenTimeBlocks, onAddPress, onBackToHome, onOpenSettings }: AssignmentListScreenProps) {
   const { colors } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
@@ -45,11 +49,13 @@ export default function AssignmentListScreen({ onOpenTimeBlocks, onAddPress, onB
   const [editFormVisible, setEditFormVisible] = useState(false);
   const [editingAssignment, setEditingAssignment] = useState<Assignment | null>(null);
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean | null>(null);
+  const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const { request, promptAsync, accessToken, signOut } = useGoogleAuth();
 
   const reload = useCallback(() => {
     setAssignments(sortAssignmentsForDisplay(getIncompleteAssignments()));
     setCompletedAssignments(getCompletedAssignments());
+    setCategories(getCategories());
   }, []);
 
   useEffect(() => {
@@ -113,9 +119,10 @@ export default function AssignmentListScreen({ onOpenTimeBlocks, onAddPress, onB
     }
     setSyncing(true);
     try {
+      const keepPinned = getBooleanSetting('keepManuallyMovedTasksPinned', true);
       const { results, removed } = await syncAssignmentsToCalendar(list, (assignmentId, eventId) => {
         updateAssignment(assignmentId, { googleCalendarEventId: eventId });
-      });
+      }, new Date(), categories, keepPinned);
       reload();
       const created = results.filter((r) => r.status === 'created' || r.status === 'updated').length;
       const skipped = results.filter((r) => r.status === 'skipped');
@@ -149,6 +156,8 @@ export default function AssignmentListScreen({ onOpenTimeBlocks, onAddPress, onB
   };
 
   const listData = viewMode === 'active' ? assignments : completedAssignments;
+  const categoryFor = (categoryId: string) =>
+    categories.find((category) => category.id === categoryId);
 
   return (
     <View style={styles.container}>
@@ -159,7 +168,11 @@ export default function AssignmentListScreen({ onOpenTimeBlocks, onAddPress, onB
           </TouchableOpacity>
         )}
         <Text style={styles.header}>Assignments</Text>
-        <View style={styles.headerSpacer} />
+        {onOpenSettings ? (
+          <TouchableOpacity onPress={onOpenSettings}>
+            <Text style={styles.settingsText}>⚙ Settings</Text>
+          </TouchableOpacity>
+        ) : <View style={styles.headerSpacer} />}
       </View>
 
       <View style={styles.tabRow}>
@@ -195,10 +208,19 @@ export default function AssignmentListScreen({ onOpenTimeBlocks, onAddPress, onB
             <View style={styles.row}>
               <View style={styles.rowMain}>
                 <Text style={styles.title}>{item.title}</Text>
+                {categoryFor(item.categoryId) && (
+                  <View style={[styles.categoryBadge, { backgroundColor: categoryFor(item.categoryId)!.color }]}>
+                    <Text style={styles.categoryBadgeText}>{categoryFor(item.categoryId)!.name}</Text>
+                  </View>
+                )}
                 <Text style={styles.meta}>
                   {item.taskType === 'fixed'
                     ? `Fixed · ${item.startTime ? new Date(item.startTime).toLocaleString() : ''}`
-                    : `Due ${item.dueDate ? new Date(item.dueDate).toLocaleDateString() : '—'} · Difficulty ${item.difficulty}/5 · ${item.estimatedMinutes}m · priority ${computeDisplayPriorityScore(item).toFixed(2)}`}
+                    : `${formatDueBadge(item.dueDate)} · ${
+                        (categoryFor(item.categoryId)?.formStyle ?? (item.categoryId === 'school' ? 'academic' : 'simple')) === 'academic'
+                          ? `Difficulty ${item.difficulty}/5`
+                          : `Priority ${item.difficulty}/5`
+                      } · ${item.estimatedMinutes}m`}
                 </Text>
               </View>
               <View style={styles.actions}>
@@ -217,6 +239,11 @@ export default function AssignmentListScreen({ onOpenTimeBlocks, onAddPress, onB
             <View style={styles.row}>
               <View style={styles.rowMain}>
                 <Text style={styles.title}>{item.title}</Text>
+                {categoryFor(item.categoryId) && (
+                  <View style={[styles.categoryBadge, { backgroundColor: categoryFor(item.categoryId)!.color }]}>
+                    <Text style={styles.categoryBadgeText}>{categoryFor(item.categoryId)!.name}</Text>
+                  </View>
+                )}
                 <Text style={styles.meta}>completed {new Date(item.updatedAt).toLocaleDateString()}</Text>
               </View>
               <View style={styles.actions}>
@@ -241,7 +268,8 @@ export default function AssignmentListScreen({ onOpenTimeBlocks, onAddPress, onB
           onSaved={reload}
         />
       )}
-      {editingAssignment?.taskType === 'floating' && editingAssignment.categoryId === 'school' && (
+      {editingAssignment?.taskType === 'floating' &&
+        (categoryFor(editingAssignment.categoryId)?.formStyle ?? 'simple') === 'academic' && (
         <AcademicFloatingForm
           visible={editFormVisible}
           categoryId={editingAssignment.categoryId}
@@ -250,7 +278,8 @@ export default function AssignmentListScreen({ onOpenTimeBlocks, onAddPress, onB
           onSaved={reload}
         />
       )}
-      {editingAssignment?.taskType === 'floating' && editingAssignment.categoryId !== 'school' && (
+      {editingAssignment?.taskType === 'floating' &&
+        (categoryFor(editingAssignment.categoryId)?.formStyle ?? 'simple') === 'simple' && (
         <SimpleFloatingForm
           visible={editFormVisible}
           categoryId={editingAssignment.categoryId}
@@ -270,6 +299,7 @@ function createStyles(colors: ThemeColors) {
     backText: { color: colors.accent, fontSize: 16, fontWeight: '600' },
     headerSpacer: { width: 50 },
     header: { fontSize: 24, fontWeight: '600', color: colors.text },
+    settingsText: { color: colors.accent, fontWeight: '700', fontSize: 14 },
     tabRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
     tab: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: 16, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
     tabSelected: { backgroundColor: colors.accent, borderColor: colors.accent },
@@ -279,6 +309,8 @@ function createStyles(colors: ThemeColors) {
     row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
     rowMain: { flex: 1, paddingRight: 8 },
     title: { fontSize: 16, fontWeight: '500', color: colors.text },
+    categoryBadge: { alignSelf: 'flex-start', marginTop: 4, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 3 },
+    categoryBadgeText: { color: '#FFFFFF', fontWeight: '700', fontSize: 11 },
     meta: { fontSize: 12, color: colors.secondaryText, marginTop: 2 },
     actions: { flexDirection: 'row', gap: 10 },
     actionButton: { paddingVertical: 4, paddingHorizontal: 6 },

@@ -4,13 +4,13 @@ import {
   Platform, KeyboardAvoidingView, ScrollView, Alert,
 } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { Assignment, Category, NewAssignmentInput, validateNewAssignment } from '@/models/Assignment';
+import { Assignment, NewAssignmentInput, validateNewAssignment } from '@/models/Assignment';
 import { createAssignment, updateAssignment } from '@/storage/database';
 import { useAppTheme, ThemeColors } from '@/theme/colors';
 
 interface FixedTaskFormProps {
   visible: boolean;
-  categoryId: Category;
+  categoryId: string;
   assignment?: Assignment | null;
   onClose: () => void;
   onSaved: () => void;
